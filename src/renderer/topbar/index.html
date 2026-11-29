@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>YouTube Desktop</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header id="topbar" class="topbar">
+      <div class="nav-group">
+        <button id="btn-back" class="icon-btn" title="后退 (⌘[)" aria-label="后退">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10.5 3.5L6 8l4.5 4.5" />
+          </svg>
+        </button>
+        <button id="btn-forward" class="icon-btn" title="前进 (⌘])" aria-label="前进">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5.5 3.5L10 8l-4.5 4.5" />
+          </svg>
+        </button>
+        <button id="btn-reload" class="icon-btn" title="刷新 (⌘R)" aria-label="刷新">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13 8a5 5 0 1 1-1.35-3.42M13 2.5v2.6h-2.6" />
+          </svg>
+        </button>
+        <button id="btn-home" class="home-btn" title="YouTube 首页 (⇧⌘H)" aria-label="YouTube 首页">
+          <span class="yt-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 18">
+              <rect x="0" y="0" width="24" height="18" rx="4.5" fill="#FF0033" />
+              <polygon points="9.5,5 16.5,9 9.5,13" fill="#FFFFFF" />
+            </svg>
+          </span>
+          <span class="brand-text">YouTube</span>
+        </button>
+      </div>
+
+      <div class="title-area">
+        <span id="auth-badge" class="pill-badge hidden">Google 账号登录</span>
+        <span id="page-title" class="page-title">YouTube</span>
+      </div>
+
+      <div class="actions-group">
+        <button id="btn-pip" class="icon-btn" title="画中画 (⇧⌘P)" aria-label="画中画">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="1.6" />
+            <rect x="7.5" y="7.5" width="5" height="3.8" rx="0.8" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+        <button id="btn-pin" class="icon-btn" title="窗口置顶 (⇧⌘T)" aria-label="窗口置顶">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5.5 2.5h5l-.8 4 1.8 1.8v1.2H8.5V14h-1V9.5H4.5V8.3l1.8-1.8-.8-4z" />
+          </svg>
+        </button>
+        <button id="btn-copy" class="icon-btn" title="复制当前链接 (⇧⌘C)" aria-label="复制当前链接">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="5.5" y="5" width="7.5" height="8.5" rx="1.4" />
+            <path d="M10.5 5V3.7A1.2 1.2 0 0 0 9.3 2.5H4.2A1.2 1.2 0 0 0 3 3.7v6.6a1.2 1.2 0 0 0 1.2 1.2h1.3" />
+          </svg>
+        </button>
+        <button id="btn-external" class="icon-btn" title="在浏览器中打开 (⇧⌘O)" aria-label="在浏览器中打开">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M9.5 2.5h4v4M13.3 2.7L7.5 8.5M12.5 9.2v3.1a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V4.7a1.2 1.2 0 0 1 1.2-1.2h3.1" />
+          </svg>
+        </button>
+        <button id="btn-account" class="account-pill" title="登录或切换 Google 账号">
+          <span id="account-dot" class="status-dot"></span>
+          <span id="account-label">登录 Google</span>
+        </button>
+      </div>
+
+      <div id="loading-bar" class="loading-bar hidden"></div>
+    </header>
+
+    <main id="error-overlay" class="error-overlay hidden">
+      <div class="error-card">
+        <div class="error-icon">!</div>
+        <h1>无法连接到 YouTube</h1>
+        <p id="error-detail" class="error-detail"></p>
+        <p class="error-hint">请检查网络连接或代理设置后重试。</p>
+        <div class="error-actions">
+          <button id="btn-retry" class="primary-btn">重新加载</button>
+          <button id="btn-error-home" class="secondary-btn">返回首页</button>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
