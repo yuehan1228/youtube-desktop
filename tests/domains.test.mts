@@ -37,8 +37,11 @@ const {
   isGoogleAuthHost,
   isGoogleAuthUrl,
   isSafeExternalUrl,
+  isYouTubeBrowsePageUrl,
   isYouTubeHost,
+  isYouTubeVideoUrl,
   normalizeYouTubeDeepLink,
+  shouldOpenVideoInLayer,
 } = await import("../src/main/domains.ts");
 
 describe("cleanUserAgent", () => {
@@ -177,5 +180,73 @@ describe("normalizeYouTubeDeepLink", () => {
       "https://youtu.be/abc123",
     );
     assert.equal(normalizeYouTubeDeepLink("https://example.com/watch"), null);
+  });
+});
+
+describe("YouTube browse/video layer classifiers", () => {
+  it("classifies browse pages and watch/shorts URLs accurately", () => {
+    assert.equal(isYouTubeBrowsePageUrl("https://www.youtube.com/"), true);
+    assert.equal(isYouTubeBrowsePageUrl("https://www.youtube.com/@MrBeast/videos"), true);
+    assert.equal(isYouTubeBrowsePageUrl("https://www.youtube.com/feed/subscriptions"), true);
+    assert.equal(isYouTubeBrowsePageUrl("https://www.youtube.com/watch?v=abc"), false);
+    assert.equal(isYouTubeBrowsePageUrl("https://www.youtube.com/shorts/xyz"), false);
+
+    assert.equal(isYouTubeVideoUrl("https://www.youtube.com/watch?v=abc"), true);
+    assert.equal(isYouTubeVideoUrl("https://www.youtube.com/shorts/xyz"), true);
+    assert.equal(isYouTubeVideoUrl("https://www.youtube.com/watch"), false);
+    assert.equal(isYouTubeVideoUrl("https://www.youtube.com/shorts/"), false);
+    assert.equal(isYouTubeVideoUrl("https://www.youtube.com/@MrBeast"), false);
+  });
+
+  it("opens video in layer only when navigating from a browse page to a video", () => {
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/@MrBeast/videos",
+        "https://www.youtube.com/watch?v=abc",
+      ),
+      true,
+    );
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/@MrBeast/shorts",
+        "https://www.youtube.com/shorts/xyz",
+      ),
+      true,
+    );
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/",
+        "https://www.youtube.com/watch?v=abc",
+      ),
+      true,
+    );
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/feed/subscriptions",
+        "https://www.youtube.com/watch?v=abc",
+      ),
+      true,
+    );
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/@MrBeast/videos",
+        "https://www.youtube.com/@OtherCreator",
+      ),
+      false,
+    );
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/watch?v=abc",
+        "https://www.youtube.com/watch?v=def",
+      ),
+      false,
+    );
+    assert.equal(
+      shouldOpenVideoInLayer(
+        "https://www.youtube.com/@MrBeast/videos",
+        "https://www.youtube.com/watch",
+      ),
+      false,
+    );
   });
 });

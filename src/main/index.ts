@@ -29,6 +29,7 @@ import {
   isGoogleAuthUrl,
   isSafeExternalUrl,
   isYouTubeHost,
+  isYouTubeVideoUrl,
   normalizeYouTubeDeepLink,
   YOUTUBE_HOME_URL,
 } from "./domains";
@@ -52,10 +53,11 @@ declare const TOPBAR_VITE_DEV_SERVER_URL: string | undefined;
 declare const TOPBAR_VITE_NAME: string;
 
 const TOPBAR_HEIGHT = 38;
+const MAX_VIEW_STACK_DEPTH = 3;
 
 let mainWindow: BrowserWindow | null = null;
 let authWindow: BrowserWindow | null = null;
-let youtubeView: WebContentsView | null = null;
+let viewStack: WebContentsView[] = [];
 let sessionController: YouTubeSessionController | null = null;
 let persistedConfig: PersistedConfig = {
   zoomFactor: 1,
@@ -86,16 +88,33 @@ function getTargetUrl(rawUrl: string): string {
   return normalizeYouTubeDeepLink(rawUrl) ?? YOUTUBE_HOME_URL;
 }
 
+function getActiveView(): WebContentsView | null {
+  return viewStack.length > 0 ? viewStack[viewStack.length - 1] : null;
+}
+
+function canNavigateBack(): boolean {
+  const active = getActiveView();
+  if (!active || active.webContents.isDestroyed()) return false;
+  return active.webContents.navigationHistory.canGoBack() || viewStack.length > 1;
+}
+
+function canNavigateForward(): boolean {
+  const active = getActiveView();
+  if (!active || active.webContents.isDestroyed()) return false;
+  return active.webContents.navigationHistory.canGoForward();
+}
+
 function buildState(): AppTopbarState {
-  const wc = youtubeView?.webContents;
+  const active = getActiveView();
+  const wc = active && !active.webContents.isDestroyed() ? active.webContents : null;
   const currentUrl = wc ? wc.getURL() : YOUTUBE_HOME_URL;
   const title = wc ? wc.getTitle() || "YouTube" : "YouTube";
 
   return {
     title,
     url: currentUrl,
-    canGoBack: wc ? wc.navigationHistory.canGoBack() : false,
-    canGoForward: wc ? wc.navigationHistory.canGoForward() : false,
+    canGoBack: canNavigateBack(),
+    canGoForward: canNavigateForward(),
     isLoading: isLoadingState,
     isSignedIn: isSignedInState,
     isAuthPage: isGoogleAuthUrl(currentUrl),
@@ -115,15 +134,16 @@ function broadcastState(): void {
 }
 
 function layoutYouTubeView(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || !youtubeView) return;
+  const active = getActiveView();
+  if (!mainWindow || mainWindow.isDestroyed() || !active) return;
   if (currentLoadError !== null) {
-    youtubeView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    active.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     return;
   }
   const bounds = mainWindow.getContentBounds();
   const isFullscreen = mainWindow.isFullScreen() || isHtmlFullscreen;
   const y = isFullscreen ? 0 : TOPBAR_HEIGHT;
-  youtubeView.setBounds({
+  active.setBounds({
     x: 0,
     y,
     width: Math.max(0, bounds.width),
@@ -150,7 +170,11 @@ function persistBounds(): void {
 function applyZoomFactor(nextFactor: number): void {
   const clamped = Math.min(2, Math.max(0.5, Math.round(nextFactor * 10) / 10));
   persistedConfig = { ...persistedConfig, zoomFactor: clamped };
-  youtubeView?.webContents.setZoomFactor(clamped);
+  for (const view of viewStack) {
+    if (!view.webContents.isDestroyed()) {
+      view.webContents.setZoomFactor(clamped);
+    }
+  }
   saveConfig(persistedConfig);
   broadcastState();
 }
@@ -221,6 +245,14 @@ function attachNavigationPolicy(
     try {
       const parsed = new URL(url);
       if (isYouTubeHost(parsed.hostname)) {
+        if (
+          !options.isPopup &&
+          (disposition === "foreground-tab" || disposition === "background-tab") &&
+          isYouTubeVideoUrl(url)
+        ) {
+          openVideoLayer(url);
+          return { action: "deny" };
+        }
         if (disposition === "new-window" && !options.isPopup) {
           return {
             action: "allow",
@@ -392,40 +424,8 @@ async function openGoogleSignInWindow(targetUrl: string): Promise<void> {
   }
 }
 
-function loadUrlInYouTubeView(url: string): void {
-  if (!youtubeView) return;
-  currentLoadError = null;
-  layoutYouTubeView();
-  youtubeView.webContents.loadURL(url).catch((err) => {
-    log.warn("Failed to load URL in YouTube view", url, err);
-  });
-}
-
-async function promptSignOut(): Promise<void> {
-  if (!mainWindow || !sessionController) return;
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: "question",
-    buttons: ["退出登录", "取消"],
-    defaultId: 0,
-    cancelId: 1,
-    title: "退出 Google 账号",
-    message: "确定要退出登录并清除本地 YouTube 会话与 Cookie 吗？",
-  });
-  if (response === 0) {
-    await sessionController.signOutAndClear(loadUrlInYouTubeView);
-  }
-}
-
-function focusYouTubeView(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || !youtubeView) return;
-  if (currentLoadError !== null) return;
-  if (authWindow && !authWindow.isDestroyed() && authWindow.isFocused()) return;
-  youtubeView.webContents.focus();
-}
-
-function pauseYouTubePlayback(): void {
-  if (!youtubeView) return;
-  const wc = youtubeView.webContents;
+function pauseViewPlayback(view: WebContentsView): void {
+  const wc = view.webContents;
   if (wc.isDestroyed()) return;
   const pauseScript = `
     (() => {
@@ -442,8 +442,285 @@ function pauseYouTubePlayback(): void {
   wc.executeJavaScript(pauseScript, true).catch(() => {});
 }
 
+function pauseAllPlayback(): void {
+  for (const view of viewStack) {
+    pauseViewPlayback(view);
+  }
+}
+
+function setAllViewsMuted(muted: boolean): void {
+  const active = getActiveView();
+  for (const view of viewStack) {
+    if (view.webContents.isDestroyed()) continue;
+    if (muted) {
+      view.webContents.setAudioMuted(true);
+    } else {
+      view.webContents.setAudioMuted(view !== active);
+    }
+  }
+}
+
+function disposeView(view: WebContentsView): void {
+  if (!view.webContents.isDestroyed()) {
+    view.webContents.setAudioMuted(true);
+    pauseViewPlayback(view);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.contentView.removeChildView(view);
+    } catch {
+      // View may already be detached.
+    }
+  }
+  if (!view.webContents.isDestroyed()) {
+    view.webContents.close({ waitForBeforeUnload: false });
+  }
+}
+
+function clearStackedViewsToRoot(): void {
+  while (viewStack.length > 1) {
+    const popped = viewStack.pop();
+    if (popped) {
+      disposeView(popped);
+    }
+  }
+  const rootView = getActiveView();
+  if (rootView && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.contentView.addChildView(rootView);
+    } catch {
+      // Already attached.
+    }
+    if (!rootView.webContents.isDestroyed()) {
+      rootView.webContents.setAudioMuted(!mainWindow.isVisible());
+    }
+    isHtmlFullscreen = false;
+    currentLoadError = null;
+    layoutYouTubeView();
+    broadcastState();
+  }
+}
+
+function createYouTubeView(partition: string): WebContentsView {
+  const view = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      partition,
+      preload: path.join(__dirname, "../preload/youtube/youtube.cjs"),
+      autoplayPolicy: "no-user-gesture-required",
+    },
+  });
+
+  view.setBackgroundColor("#0f0f0f");
+  const wc = view.webContents;
+  wc.setZoomFactor(persistedConfig.zoomFactor);
+
+  attachNavigationPolicy(wc, partition, {
+    navigatePrimary: loadUrlInYouTubeView,
+  });
+  attachContextMenu(wc, openSafeExternal, {
+    canGoBack: () => canNavigateBack(),
+    goBack: () => navigateBack(),
+    canGoForward: () => canNavigateForward(),
+    goForward: () => navigateForward(),
+  });
+
+  const persistCurrentUrl = (url: string) => {
+    if (shouldPersistUrl(url)) {
+      persistedConfig = { ...persistedConfig, lastUrl: url };
+      saveConfig(persistedConfig);
+    }
+  };
+
+  wc.on("did-start-loading", () => {
+    if (getActiveView() !== view) return;
+    isLoadingState = true;
+    broadcastState();
+  });
+
+  wc.on("did-stop-loading", () => {
+    if (getActiveView() !== view) return;
+    isLoadingState = false;
+    broadcastState();
+  });
+
+  wc.on("did-navigate", (_event, url) => {
+    if (getActiveView() !== view) return;
+    currentLoadError = null;
+    layoutYouTubeView();
+    persistCurrentUrl(url);
+    broadcastState();
+  });
+
+  wc.on("did-navigate-in-page", (_event, url) => {
+    if (getActiveView() !== view) return;
+    persistCurrentUrl(url);
+    broadcastState();
+  });
+
+  wc.on("page-title-updated", () => {
+    if (getActiveView() !== view) return;
+    broadcastState();
+  });
+
+  wc.on(
+    "did-fail-load",
+    (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      if (getActiveView() !== view) return;
+      if (!isMainFrame || errorCode === -3) return;
+      currentLoadError = { code: errorCode, description: errorDescription };
+      isLoadingState = false;
+      layoutYouTubeView();
+      broadcastState();
+    },
+  );
+
+  wc.on("enter-html-full-screen", () => {
+    if (getActiveView() !== view) return;
+    isHtmlFullscreen = true;
+    layoutYouTubeView();
+  });
+
+  wc.on("leave-html-full-screen", () => {
+    if (getActiveView() !== view) return;
+    isHtmlFullscreen = false;
+    layoutYouTubeView();
+  });
+
+  wc.on("did-finish-load", () => {
+    if (getActiveView() !== view) return;
+    if (mainWindow?.isFocused()) {
+      focusYouTubeView();
+    }
+  });
+
+  return view;
+}
+
+function openVideoLayer(url: string): void {
+  if (!isAllowedInAppUrl(url) || !isYouTubeVideoUrl(url)) return;
+  const current = getActiveView();
+  if (!mainWindow || mainWindow.isDestroyed() || !current) return;
+
+  pauseViewPlayback(current);
+  if (!current.webContents.isDestroyed()) {
+    current.webContents.setAudioMuted(true);
+  }
+
+  if (viewStack.length >= MAX_VIEW_STACK_DEPTH) {
+    if (!current.webContents.isDestroyed()) {
+      current.webContents.setAudioMuted(false);
+    }
+    loadUrlInYouTubeView(url);
+    return;
+  }
+
+  const nextView = createYouTubeView(getYouTubePartition());
+  try {
+    mainWindow.contentView.removeChildView(current);
+  } catch {
+    // Ignore if already detached.
+  }
+
+  viewStack.push(nextView);
+  mainWindow.contentView.addChildView(nextView);
+
+  isHtmlFullscreen = false;
+  currentLoadError = null;
+  isLoadingState = true;
+  layoutYouTubeView();
+
+  nextView.webContents.loadURL(url).catch((err) => {
+    log.warn("Failed to load URL in layered video view", url, err);
+  });
+  focusYouTubeView();
+  broadcastState();
+}
+
+function navigateBack(): void {
+  const active = getActiveView();
+  if (!active || active.webContents.isDestroyed()) return;
+
+  if (active.webContents.navigationHistory.canGoBack()) {
+    active.webContents.navigationHistory.goBack();
+    return;
+  }
+
+  if (viewStack.length > 1 && mainWindow && !mainWindow.isDestroyed()) {
+    const popped = viewStack.pop();
+    if (popped) {
+      disposeView(popped);
+    }
+
+    isHtmlFullscreen = false;
+    currentLoadError = null;
+    isLoadingState = false;
+
+    const prev = getActiveView();
+    if (prev && !prev.webContents.isDestroyed()) {
+      mainWindow.contentView.addChildView(prev);
+      prev.webContents.setAudioMuted(false);
+      layoutYouTubeView();
+      focusYouTubeView();
+      broadcastState();
+    }
+  }
+}
+
+function navigateForward(): void {
+  const active = getActiveView();
+  if (
+    active &&
+    !active.webContents.isDestroyed() &&
+    active.webContents.navigationHistory.canGoForward()
+  ) {
+    active.webContents.navigationHistory.goForward();
+  }
+}
+
+function loadUrlInYouTubeView(url: string): void {
+  const active = getActiveView();
+  if (!active || active.webContents.isDestroyed()) return;
+  currentLoadError = null;
+  layoutYouTubeView();
+  active.webContents.loadURL(url).catch((err) => {
+    log.warn("Failed to load URL in YouTube view", url, err);
+  });
+}
+
+async function promptSignOut(): Promise<void> {
+  if (!mainWindow || !sessionController) return;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["退出登录", "取消"],
+    defaultId: 0,
+    cancelId: 1,
+    title: "退出 Google 账号",
+    message: "确定要退出登录并清除本地 YouTube 会话与 Cookie 吗？",
+  });
+  if (response === 0) {
+    clearStackedViewsToRoot();
+    await sessionController.signOutAndClear(loadUrlInYouTubeView);
+  }
+}
+
+function focusYouTubeView(): void {
+  const active = getActiveView();
+  if (!mainWindow || mainWindow.isDestroyed() || !active) return;
+  if (active.webContents.isDestroyed()) return;
+  if (currentLoadError !== null) return;
+  if (authWindow && !authWindow.isDestroyed() && authWindow.isFocused()) return;
+  active.webContents.focus();
+}
+
 async function togglePictureInPicture(): Promise<void> {
-  if (!youtubeView || currentLoadError !== null) return;
+  const active = getActiveView();
+  if (!active || active.webContents.isDestroyed() || currentLoadError !== null) {
+    return;
+  }
   const pipScript = `
     (async () => {
       if (document.pictureInPictureElement) {
@@ -469,7 +746,7 @@ async function togglePictureInPicture(): Promise<void> {
     })();
   `;
   try {
-    await youtubeView.webContents.executeJavaScript(pipScript, true);
+    await active.webContents.executeJavaScript(pipScript, true);
   } catch (err) {
     log.warn("Failed to toggle Picture-in-Picture", err);
   }
@@ -610,30 +887,25 @@ function refreshMenu(): void {
     reload: () => {
       currentLoadError = null;
       layoutYouTubeView();
-      youtubeView?.webContents.reload();
+      getActiveView()?.webContents.reload();
     },
     forceReload: () => {
       currentLoadError = null;
       layoutYouTubeView();
-      youtubeView?.webContents.reloadIgnoringCache();
+      getActiveView()?.webContents.reloadIgnoringCache();
     },
-    goBack: () => {
-      if (youtubeView?.webContents.navigationHistory.canGoBack()) {
-        youtubeView.webContents.navigationHistory.goBack();
-      }
+    goBack: () => navigateBack(),
+    goForward: () => navigateForward(),
+    goHome: () => {
+      clearStackedViewsToRoot();
+      loadUrlInYouTubeView(YOUTUBE_HOME_URL);
     },
-    goForward: () => {
-      if (youtubeView?.webContents.navigationHistory.canGoForward()) {
-        youtubeView.webContents.navigationHistory.goForward();
-      }
-    },
-    goHome: () => loadUrlInYouTubeView(YOUTUBE_HOME_URL),
     copyCurrentUrl: () => {
-      const current = youtubeView?.webContents.getURL();
+      const current = getActiveView()?.webContents.getURL();
       if (current) clipboard.writeText(current);
     },
     openInBrowser: () => {
-      const current = youtubeView?.webContents.getURL();
+      const current = getActiveView()?.webContents.getURL();
       if (current) openSafeExternal(current);
     },
     zoomIn: () => applyZoomFactor(persistedConfig.zoomFactor + 0.1),
@@ -652,11 +924,12 @@ function refreshMenu(): void {
       void togglePictureInPicture();
     },
     toggleDevTools: () => {
-      if (!youtubeView) return;
-      if (youtubeView.webContents.isDevToolsOpened()) {
-        youtubeView.webContents.closeDevTools();
+      const active = getActiveView();
+      if (!active || active.webContents.isDestroyed()) return;
+      if (active.webContents.isDevToolsOpened()) {
+        active.webContents.closeDevTools();
       } else {
-        youtubeView.webContents.openDevTools({ mode: "detach" });
+        active.webContents.openDevTools({ mode: "detach" });
       }
     },
     getAlwaysOnTop: () => mainWindow?.isAlwaysOnTop() ?? false,
@@ -701,100 +974,26 @@ async function createMainWindow(): Promise<void> {
     mainWindow.maximize();
   }
 
-  youtubeView = new WebContentsView({
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      backgroundThrottling: false,
-      partition,
-      preload: path.join(__dirname, "../preload/youtube/youtube.cjs"),
-      autoplayPolicy: "no-user-gesture-required",
-    },
-  });
-
-  youtubeView.setBackgroundColor("#0f0f0f");
-  mainWindow.contentView.addChildView(youtubeView);
+  const rootView = createYouTubeView(partition);
+  viewStack = [rootView];
+  mainWindow.contentView.addChildView(rootView);
   layoutYouTubeView();
-
-  const ytWC = youtubeView.webContents;
-  ytWC.setZoomFactor(persistedConfig.zoomFactor);
-
-  attachNavigationPolicy(ytWC, partition, {
-    navigatePrimary: loadUrlInYouTubeView,
-  });
-  attachContextMenu(ytWC, openSafeExternal);
-
-  const persistCurrentUrl = (url: string) => {
-    if (shouldPersistUrl(url)) {
-      persistedConfig = { ...persistedConfig, lastUrl: url };
-      saveConfig(persistedConfig);
-    }
-  };
-
-  ytWC.on("did-start-loading", () => {
-    isLoadingState = true;
-    broadcastState();
-  });
-
-  ytWC.on("did-stop-loading", () => {
-    isLoadingState = false;
-    broadcastState();
-  });
-
-  ytWC.on("did-navigate", (_event, url) => {
-    currentLoadError = null;
-    layoutYouTubeView();
-    persistCurrentUrl(url);
-    broadcastState();
-  });
-
-  ytWC.on("did-navigate-in-page", (_event, url) => {
-    persistCurrentUrl(url);
-    broadcastState();
-  });
-
-  ytWC.on("page-title-updated", () => {
-    broadcastState();
-  });
-
-  ytWC.on(
-    "did-fail-load",
-    (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
-      if (!isMainFrame || errorCode === -3) return;
-      currentLoadError = { code: errorCode, description: errorDescription };
-      isLoadingState = false;
-      layoutYouTubeView();
-      broadcastState();
-    },
-  );
-
-  ytWC.on("enter-html-full-screen", () => {
-    isHtmlFullscreen = true;
-    layoutYouTubeView();
-  });
-
-  ytWC.on("leave-html-full-screen", () => {
-    isHtmlFullscreen = false;
-    layoutYouTubeView();
-  });
-
-  ytWC.on("did-finish-load", () => {
-    if (mainWindow?.isFocused()) {
-      focusYouTubeView();
-    }
-  });
 
   mainWindow.on("resize", layoutYouTubeView);
   mainWindow.on("enter-full-screen", layoutYouTubeView);
   mainWindow.on("leave-full-screen", layoutYouTubeView);
+  mainWindow.on("swipe", (_event, direction) => {
+    if (direction === "right") {
+      navigateBack();
+    } else if (direction === "left") {
+      navigateForward();
+    }
+  });
   mainWindow.on("focus", () => {
     setImmediate(focusYouTubeView);
   });
   mainWindow.on("show", () => {
-    if (youtubeView && !youtubeView.webContents.isDestroyed()) {
-      youtubeView.webContents.setAudioMuted(false);
-    }
+    setAllViewsMuted(false);
     setImmediate(focusYouTubeView);
   });
 
@@ -818,10 +1017,8 @@ async function createMainWindow(): Promise<void> {
 
     if (process.platform === "darwin" && !isQuitting) {
       event.preventDefault();
-      if (youtubeView && !youtubeView.webContents.isDestroyed()) {
-        youtubeView.webContents.setAudioMuted(true);
-      }
-      pauseYouTubePlayback();
+      setAllViewsMuted(true);
+      pauseAllPlayback();
       if (mainWindow?.isFullScreen()) {
         mainWindow.once("leave-full-screen", () => mainWindow?.hide());
         mainWindow.setFullScreen(false);
@@ -832,8 +1029,11 @@ async function createMainWindow(): Promise<void> {
   });
 
   mainWindow.on("closed", () => {
+    for (const view of viewStack) {
+      disposeView(view);
+    }
+    viewStack = [];
     mainWindow = null;
-    youtubeView = null;
   });
 
   refreshMenu();
@@ -885,27 +1085,24 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.STATE_GET, () => buildState());
 
   ipcMain.on(IPC_CHANNELS.NAV_BACK, () => {
-    if (youtubeView?.webContents.navigationHistory.canGoBack()) {
-      youtubeView.webContents.navigationHistory.goBack();
-    }
+    navigateBack();
     focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_FORWARD, () => {
-    if (youtubeView?.webContents.navigationHistory.canGoForward()) {
-      youtubeView.webContents.navigationHistory.goForward();
-    }
+    navigateForward();
     focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_RELOAD, () => {
     currentLoadError = null;
     layoutYouTubeView();
-    youtubeView?.webContents.reload();
+    getActiveView()?.webContents.reload();
     focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_HOME, () => {
+    clearStackedViewsToRoot();
     loadUrlInYouTubeView(YOUTUBE_HOME_URL);
     focusYouTubeView();
   });
@@ -919,13 +1116,13 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_COPY_URL, () => {
-    const current = youtubeView?.webContents.getURL();
+    const current = getActiveView()?.webContents.getURL();
     if (current) clipboard.writeText(current);
     focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_OPEN_EXTERNAL, () => {
-    const current = youtubeView?.webContents.getURL();
+    const current = getActiveView()?.webContents.getURL();
     if (current) openSafeExternal(current);
   });
 
@@ -949,6 +1146,12 @@ function registerIpcHandlers(): void {
   ipcMain.on(IPC_CHANNELS.UPDATE_OPEN_DIALOG, () => {
     if (availableUpdate) {
       void showUpdateDialog(availableUpdate);
+    }
+  });
+
+  ipcMain.on(IPC_CHANNELS.VIDEO_OPEN_LAYER, (_event, rawUrl) => {
+    if (typeof rawUrl === "string") {
+      openVideoLayer(rawUrl);
     }
   });
 }
@@ -1050,7 +1253,7 @@ if (!gotSingleInstanceLock) {
     event.preventDefault();
     const target = normalizeYouTubeDeepLink(url);
     if (!target) return;
-    if (youtubeView) {
+    if (getActiveView()) {
       loadUrlInYouTubeView(target);
       mainWindow?.show();
       mainWindow?.focus();
@@ -1090,10 +1293,8 @@ if (!gotSingleInstanceLock) {
 
   app.on("before-quit", (event) => {
     isQuitting = true;
-    if (youtubeView && !youtubeView.webContents.isDestroyed()) {
-      youtubeView.webContents.setAudioMuted(true);
-    }
-    pauseYouTubePlayback();
+    setAllViewsMuted(true);
+    pauseAllPlayback();
     if (startupUpdateTimer) {
       clearTimeout(startupUpdateTimer);
       startupUpdateTimer = null;

@@ -416,3 +416,68 @@ export function normalizeYouTubeDeepLink(rawUrl: string): string | null {
     return null;
   }
 }
+
+const NON_BROWSE_YOUTUBE_PREFIXES = [
+  "/watch",
+  "/shorts",
+  "/signin",
+  "/logout",
+  "/embed",
+  "/live_chat",
+  "/redirect",
+];
+
+/**
+ * Check whether a URL is a YouTube browse/list page (creator channel, home,
+ * subscriptions, search, playlist, etc.) whose scroll/DOM state should stay
+ * preserved when opening a video.
+ */
+export function isYouTubeBrowsePageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "www.youtube.com" && host !== "youtube.com") {
+      return false;
+    }
+    const pathname = parsed.pathname.toLowerCase();
+    return !NON_BROWSE_YOUTUBE_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check whether a URL targets an individual YouTube watch video or Short.
+ */
+export function isYouTubeVideoUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "www.youtube.com" && host !== "youtube.com") {
+      return false;
+    }
+    const pathname = parsed.pathname;
+    if (pathname === "/watch") {
+      const videoId = parsed.searchParams.get("v");
+      return Boolean(videoId && videoId.trim().length > 0);
+    }
+    if (pathname.startsWith("/shorts/")) {
+      const rest = pathname.slice("/shorts/".length).split("/")[0];
+      return Boolean(rest && rest.trim().length > 0);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldOpenVideoInLayer(
+  currentPageUrl: string,
+  targetUrl: string,
+): boolean {
+  return isYouTubeBrowsePageUrl(currentPageUrl) && isYouTubeVideoUrl(targetUrl);
+}

@@ -189,9 +189,17 @@ export function buildApplicationMenu(actions: AppMenuActions): Menu {
   return Menu.buildFromTemplate(template);
 }
 
+export interface ContextMenuNavigationOptions {
+  canGoBack?: () => boolean;
+  goBack?: () => void;
+  canGoForward?: () => boolean;
+  goForward?: () => void;
+}
+
 export function attachContextMenu(
   webContents: WebContents,
   openExternal: (url: string) => void,
+  navOptions?: ContextMenuNavigationOptions,
 ): void {
   webContents.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
@@ -241,16 +249,35 @@ export function attachContextMenu(
 
     if (items.length > 0) items.push({ type: "separator" });
 
+    const canBack = navOptions?.canGoBack
+      ? navOptions.canGoBack()
+      : webContents.navigationHistory.canGoBack();
+    const canForward = navOptions?.canGoForward
+      ? navOptions.canGoForward()
+      : webContents.navigationHistory.canGoForward();
+
     items.push(
       {
         label: "后退",
-        enabled: webContents.navigationHistory.canGoBack(),
-        click: () => webContents.navigationHistory.goBack(),
+        enabled: canBack,
+        click: () => {
+          if (navOptions?.goBack) {
+            navOptions.goBack();
+          } else {
+            webContents.navigationHistory.goBack();
+          }
+        },
       },
       {
         label: "前进",
-        enabled: webContents.navigationHistory.canGoForward(),
-        click: () => webContents.navigationHistory.goForward(),
+        enabled: canForward,
+        click: () => {
+          if (navOptions?.goForward) {
+            navOptions.goForward();
+          } else {
+            webContents.navigationHistory.goForward();
+          }
+        },
       },
       {
         label: "重新加载",

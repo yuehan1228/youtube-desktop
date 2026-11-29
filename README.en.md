@@ -14,11 +14,12 @@ An unofficial macOS YouTube Desktop client built with Electron, TypeScript, and 
 - **Native macOS Integration**:
   - `hiddenInset` titlebar aligned with macOS traffic lights, light/dark theme adaptation, draggable topbar, and automatic topbar hiding in fullscreen;
   - Native macOS menu bar, context menu, Picture-in-Picture (PiP), Always-on-Top, persisted page zoom, pauses playback and hides to Dock on window close (`Cmd+W`), multi-monitor safe bounds restoration, and `youtubedesktop://` deep link support.
+  - Preserves browse pages (creator channels, Home, Subscriptions, Search) and their exact scroll position in a layered view stack when opening videos, returning without reloading.
 - **Release Update Checker**: Automatically checks GitHub Releases on startup (or manually via **Check for Updates...** in the app menu) and notifies with release notes and a one-click DMG download prompt when a newer version is available.
 
 ## Download & Installation
 
-Download `YouTube-Desktop-1.0.2-arm64.dmg` from the [Releases page](https://github.com/yuehan1228/youtube-desktop/releases):
+Download `YouTube-Desktop-1.0.3-arm64.dmg` from the [Releases page](https://github.com/yuehan1228/youtube-desktop/releases):
 
 1. Open the `.dmg` disk image and drag `YouTube Desktop.app` into `Applications`.
 2. Because this open-source build is not notarized with a paid Apple Developer ID certificate, if macOS reports that the app is damaged or cannot be verified on first launch, run:

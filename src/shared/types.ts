@@ -12,6 +12,7 @@ export const IPC_CHANNELS = {
   STATE_UPDATED: "state:updated",
   YOUTUBE_TOGGLE_PIP: "youtube:toggle-pip",
   UPDATE_OPEN_DIALOG: "update:open-dialog",
+  VIDEO_OPEN_LAYER: "video:open-layer",
 } as const;
 
 export interface UpdateInfo {
