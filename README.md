@@ -13,11 +13,12 @@
   - macOS 构建关闭 `EnableCookieEncryption` 熔丝（避免未签名构建因 Keychain ACL 变化导致重启丢失登录态），配合 Cookie 变更防抖落盘与退出前强制刷新存储。
 - **macOS 原生桌面集成**：
   - 隐藏式标题栏（`hiddenInset`）与红绿灯对齐，支持深浅色自适应、拖拽移动、全屏自动隐藏顶部栏；
-  - 支持原生菜单栏、页面右键菜单、画中画（PiP）、窗口置顶、页面缩放记忆、点击关闭保持后台运行与点击 Dock 恢复、多显示器安全窗口边界恢复及 `youtubedesktop://` 深链接。
+  - 支持原生菜单栏、页面右键菜单、画中画（PiP）、窗口置顶、页面缩放记忆、点击关闭自动暂停播放并隐藏到 Dock、点击 Dock 快速恢复、多显示器安全窗口边界恢复及 `youtubedesktop://` 深链接。
+- **版本更新检测**：启动时静默检查 GitHub Releases 最新版本（也可通过菜单栏 **检查更新...** 手动触发），发现新版时在顶部栏和弹窗中提示更新日志并提供一键下载链接。
 
 ## 下载与安装
 
-前往 [Releases 页面](https://github.com/yuehan1228/youtube-desktop/releases) 下载 `YouTube-Desktop-1.0.1-arm64.dmg`：
+前往 [Releases 页面](https://github.com/yuehan1228/youtube-desktop/releases) 下载 `YouTube-Desktop-1.0.2-arm64.dmg`：
 
 1. 双击打开 `.dmg` 镜像，将 `YouTube Desktop.app` 拖入右侧 `Applications` 文件夹。
 2. 由于本地/开源构建未使用付费 Apple Developer ID 签名，首次打开若遇到“已损坏”或“无法验证开发者”提示，可在终端执行以下命令移除隔离属性后再打开：

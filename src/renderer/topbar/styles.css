@@ -171,6 +171,34 @@ body.platform-darwin .topbar {
   font-weight: 600;
 }
 
+.update-pill {
+  height: 25px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 9px;
+  margin-left: 4px;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.update-pill:hover {
+  background: rgba(34, 197, 94, 0.24);
+}
+
+@media (prefers-color-scheme: light) {
+  .update-pill {
+    color: #15803d;
+    border-color: rgba(21, 128, 61, 0.32);
+    background: rgba(34, 197, 94, 0.14);
+  }
+}
+
 .account-pill {
   height: 25px;
   display: inline-flex;

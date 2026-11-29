@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { registerHooks } from "node:module";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
+      !specifier.endsWith(".ts") &&
+      !specifier.endsWith(".mts") &&
+      !specifier.endsWith(".js") &&
+      context.parentURL
+    ) {
+      const candidate = new URL(`${specifier}.ts`, context.parentURL);
+      if (fs.existsSync(fileURLToPath(candidate))) {
+        return {
+          shortCircuit: true,
+          url: candidate.href,
+        };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      const source = fs.readFileSync(fileURLToPath(url), "utf8");
+      const transpiled = ts.transpileModule(source, {
+        fileName: fileURLToPath(url),
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+        },
+      });
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: transpiled.outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const {
+  GITHUB_RELEASES_PAGE_URL,
+  isNewerVersion,
+  parseGitHubReleaseResponse,
+  parseSemver,
+  selectMacDmgDownloadUrl,
+} = await import("../src/main/version.ts");
+
+describe("parseSemver and isNewerVersion", () => {
+  it("parses valid semver strings with or without v prefix", () => {
+    assert.deepEqual(parseSemver("v1.0.2"), [1, 0, 2]);
+    assert.deepEqual(parseSemver("1.10.0-beta.1"), [1, 10, 0]);
+    assert.equal(parseSemver("invalid"), null);
+  });
+
+  it("compares semantic versions numerically", () => {
+    assert.equal(isNewerVersion("v1.0.2", "1.0.1"), true);
+    assert.equal(isNewerVersion("v1.10.0", "1.2.9"), true);
+    assert.equal(isNewerVersion("v1.0.1", "1.0.1"), false);
+    assert.equal(isNewerVersion("v1.0.0", "1.0.1"), false);
+  });
+});
+
+describe("selectMacDmgDownloadUrl", () => {
+  it("prefers matching arch DMG and rejects unsafe URLs", () => {
+    const assets = [
+      {
+        name: "YouTube-Desktop-1.0.2-x64.dmg",
+        browser_download_url: "https://github.com/example/x64.dmg",
+      },
+      {
+        name: "YouTube-Desktop-1.0.2-arm64.dmg",
+        browser_download_url: "https://github.com/example/arm64.dmg",
+      },
+      {
+        name: "YouTube-Desktop-1.0.2-bad.dmg",
+        browser_download_url: "javascript:alert(1)",
+      },
+    ];
+
+    assert.equal(
+      selectMacDmgDownloadUrl(assets, "arm64"),
+      "https://github.com/example/arm64.dmg",
+    );
+    assert.equal(
+      selectMacDmgDownloadUrl(assets, "x64"),
+      "https://github.com/example/x64.dmg",
+    );
+    assert.equal(
+      selectMacDmgDownloadUrl(
+        [{ name: "evil.dmg", browser_download_url: "file:///tmp/evil.dmg" }],
+        "arm64",
+      ),
+      null,
+    );
+  });
+});
+
+describe("parseGitHubReleaseResponse", () => {
+  it("returns update-available with DMG url for newer stable releases", () => {
+    const res = parseGitHubReleaseResponse(
+      {
+        tag_name: "v1.0.2",
+        html_url: "https://github.com/yuehan1228/youtube-desktop/releases/tag/v1.0.2",
+        body: "Fix focus & PiP",
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: "YouTube-Desktop-1.0.2-arm64.dmg",
+            browser_download_url:
+              "https://github.com/yuehan1228/youtube-desktop/releases/download/v1.0.2/YouTube-Desktop-1.0.2-arm64.dmg",
+          },
+        ],
+      },
+      "1.0.1",
+      "arm64",
+    );
+
+    assert.equal(res.status, "update-available");
+    if (res.status === "update-available") {
+      assert.equal(res.info.version, "1.0.2");
+      assert.equal(res.info.notes, "Fix focus & PiP");
+      assert.match(res.info.downloadUrl, /YouTube-Desktop-1\.0\.2-arm64\.dmg$/);
+    }
+  });
+
+  it("ignores draft/prerelease or non-newer versions", () => {
+    assert.equal(
+      parseGitHubReleaseResponse(
+        { tag_name: "v1.0.1", draft: false, prerelease: false },
+        "1.0.1",
+        "arm64",
+      ).status,
+      "up-to-date",
+    );
+    assert.equal(
+      parseGitHubReleaseResponse(
+        { tag_name: "v2.0.0", draft: true, prerelease: false },
+        "1.0.1",
+        "arm64",
+      ).status,
+      "up-to-date",
+    );
+    assert.equal(
+      parseGitHubReleaseResponse(
+        { tag_name: "v2.0.0", draft: false, prerelease: true },
+        "1.0.1",
+        "arm64",
+      ).status,
+      "up-to-date",
+    );
+  });
+
+  it("falls back to safe releases page URL if html_url is unsafe", () => {
+    const res = parseGitHubReleaseResponse(
+      {
+        tag_name: "v1.1.0",
+        html_url: "javascript:alert(1)",
+        assets: [],
+      },
+      "1.0.1",
+      "arm64",
+    );
+    assert.equal(res.status, "update-available");
+    if (res.status === "update-available") {
+      assert.equal(res.info.releaseUrl, GITHUB_RELEASES_PAGE_URL);
+      assert.equal(res.info.downloadUrl, GITHUB_RELEASES_PAGE_URL);
+    }
+  });
+});

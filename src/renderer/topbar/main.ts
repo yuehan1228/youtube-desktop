@@ -15,6 +15,8 @@ const btnPip = document.getElementById("btn-pip") as HTMLButtonElement;
 const btnPin = document.getElementById("btn-pin") as HTMLButtonElement;
 const btnCopy = document.getElementById("btn-copy") as HTMLButtonElement;
 const btnExternal = document.getElementById("btn-external") as HTMLButtonElement;
+const btnUpdate = document.getElementById("btn-update") as HTMLButtonElement;
+const updateLabel = document.getElementById("update-label") as HTMLSpanElement;
 const btnAccount = document.getElementById("btn-account") as HTMLButtonElement;
 const accountLabel = document.getElementById("account-label") as HTMLSpanElement;
 const authBadge = document.getElementById("auth-badge") as HTMLSpanElement;
@@ -48,6 +50,14 @@ function renderState(state: AppTopbarState): void {
     ? "账号菜单（切换账号 / 退出登录）"
     : "登录 Google 账号";
 
+  if (state.availableUpdate) {
+    updateLabel.textContent = `↑ v${state.availableUpdate.version}`;
+    btnUpdate.title = `发现新版本 v${state.availableUpdate.version}，点击查看详情`;
+    btnUpdate.classList.remove("hidden");
+  } else {
+    btnUpdate.classList.add("hidden");
+  }
+
   if (state.loadError) {
     errorDetail.textContent = `错误码 ${state.loadError.code}: ${state.loadError.description}`;
     errorOverlay.classList.remove("hidden");
@@ -76,6 +86,7 @@ btnHome.addEventListener("click", () => window.ytDesktop.home());
 btnPip.addEventListener("click", () => window.ytDesktop.togglePip());
 btnPin.addEventListener("click", () => window.ytDesktop.toggleAlwaysOnTop());
 btnExternal.addEventListener("click", () => window.ytDesktop.openExternal());
+btnUpdate.addEventListener("click", () => window.ytDesktop.openUpdateDialog());
 btnAccount.addEventListener("click", () => window.ytDesktop.signIn());
 btnRetry.addEventListener("click", () => window.ytDesktop.reload());
 btnErrorHome.addEventListener("click", () => window.ytDesktop.home());

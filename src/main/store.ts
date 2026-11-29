@@ -49,6 +49,10 @@ export function loadConfig(): PersistedConfig {
         typeof parsed.alwaysOnTop === "boolean"
           ? parsed.alwaysOnTop
           : DEFAULT_CONFIG.alwaysOnTop,
+      ignoredUpdateVersion:
+        typeof parsed.ignoredUpdateVersion === "string"
+          ? parsed.ignoredUpdateVersion
+          : undefined,
     };
   } catch (err) {
     log.warn("Failed to load persisted config, using defaults", err);

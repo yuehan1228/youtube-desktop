@@ -8,6 +8,7 @@ import {
 import { isSafeExternalUrl } from "./domains";
 
 export interface AppMenuActions {
+  checkForUpdates: () => void;
   signIn: () => void;
   signOut: () => void;
   reload: () => void;
@@ -31,6 +32,10 @@ export function buildApplicationMenu(actions: AppMenuActions): Menu {
 
   const appSubmenu: MenuItemConstructorOptions[] = [
     { role: "about", label: "关于 YouTube Desktop" },
+    {
+      label: "检查更新...",
+      click: actions.checkForUpdates,
+    },
     { type: "separator" },
     {
       label: "登录 / 切换 Google 账号...",

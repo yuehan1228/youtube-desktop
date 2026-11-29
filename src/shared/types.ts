@@ -11,7 +11,15 @@ export const IPC_CHANNELS = {
   STATE_GET: "state:get",
   STATE_UPDATED: "state:updated",
   YOUTUBE_TOGGLE_PIP: "youtube:toggle-pip",
+  UPDATE_OPEN_DIALOG: "update:open-dialog",
 } as const;
+
+export interface UpdateInfo {
+  version: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  notes: string;
+}
 
 export interface LoadErrorInfo {
   code: number;
@@ -29,6 +37,7 @@ export interface AppTopbarState {
   alwaysOnTop: boolean;
   zoomPercent: number;
   loadError: LoadErrorInfo | null;
+  availableUpdate: UpdateInfo | null;
   platform: NodeJS.Platform;
 }
 
@@ -46,4 +55,5 @@ export interface PersistedConfig {
   lastUrl?: string;
   restoreLastUrl: boolean;
   alwaysOnTop: boolean;
+  ignoredUpdateVersion?: string;
 }

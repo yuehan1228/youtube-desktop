@@ -18,6 +18,7 @@ import {
   type AppTopbarState,
   type LoadErrorInfo,
   type PersistedConfig,
+  type UpdateInfo,
 } from "~shared/types";
 import {
   FIREFOX_AUTH_UA,
@@ -44,6 +45,8 @@ import {
   saveConfig,
   shouldPersistUrl,
 } from "./store";
+import { checkForUpdates } from "./updater";
+import { GITHUB_RELEASES_PAGE_URL } from "./version";
 
 declare const TOPBAR_VITE_DEV_SERVER_URL: string | undefined;
 declare const TOPBAR_VITE_NAME: string;
@@ -67,6 +70,9 @@ let isSignedInState = false;
 let isLoadingState = false;
 let currentLoadError: LoadErrorInfo | null = null;
 let pendingDeepLinkUrl: string | null = null;
+let availableUpdate: UpdateInfo | null = null;
+let isCheckingUpdates = false;
+let startupUpdateTimer: NodeJS.Timeout | null = null;
 
 function openSafeExternal(rawUrl: string): void {
   if (isSafeExternalUrl(rawUrl)) {
@@ -96,6 +102,7 @@ function buildState(): AppTopbarState {
     alwaysOnTop: mainWindow ? mainWindow.isAlwaysOnTop() : false,
     zoomPercent: Math.round(persistedConfig.zoomFactor * 100),
     loadError: currentLoadError,
+    availableUpdate,
     platform: process.platform,
   };
 }
@@ -416,6 +423,25 @@ function focusYouTubeView(): void {
   youtubeView.webContents.focus();
 }
 
+function pauseYouTubePlayback(): void {
+  if (!youtubeView) return;
+  const wc = youtubeView.webContents;
+  if (wc.isDestroyed()) return;
+  const pauseScript = `
+    (() => {
+      if (document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+      for (const media of document.querySelectorAll("video, audio")) {
+        try {
+          media.pause();
+        } catch {}
+      }
+    })();
+  `;
+  wc.executeJavaScript(pauseScript, true).catch(() => {});
+}
+
 async function togglePictureInPicture(): Promise<void> {
   if (!youtubeView || currentLoadError !== null) return;
   const pipScript = `
@@ -480,8 +506,101 @@ function showSignedInAccountMenu(): void {
   });
 }
 
+async function showUpdateDialog(info: UpdateInfo): Promise<void> {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const detailParts: string[] = [];
+  if (info.notes) {
+    detailParts.push(info.notes);
+  }
+  detailParts.push(
+    "下载新版 DMG 覆盖安装到 Applications 后，已登录的 Google 账号和设置会自动保留。",
+  );
+
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "info",
+    title: "发现新版本",
+    message: `发现新版本 v${info.version}（当前版本 v${app.getVersion()}）`,
+    detail: detailParts.join("\n\n"),
+    buttons: ["下载 DMG", "查看更新日志", "忽略此版本", "稍后提醒"],
+    defaultId: 0,
+    cancelId: 3,
+  });
+
+  if (response === 0) {
+    openSafeExternal(info.downloadUrl);
+  } else if (response === 1) {
+    openSafeExternal(info.releaseUrl);
+  } else if (response === 2) {
+    persistedConfig = {
+      ...persistedConfig,
+      ignoredUpdateVersion: info.version,
+    };
+    saveConfig(persistedConfig);
+    availableUpdate = null;
+    broadcastState();
+  }
+  focusYouTubeView();
+}
+
+async function runUpdateCheck(manual: boolean): Promise<void> {
+  if (isCheckingUpdates) return;
+  isCheckingUpdates = true;
+  try {
+    const result = await checkForUpdates(app.getVersion());
+    if (result.status === "update-available") {
+      if (
+        !manual &&
+        persistedConfig.ignoredUpdateVersion === result.info.version
+      ) {
+        return;
+      }
+      availableUpdate = result.info;
+      broadcastState();
+      await showUpdateDialog(result.info);
+      return;
+    }
+
+    if (result.status === "up-to-date") {
+      availableUpdate = null;
+      broadcastState();
+      if (manual && mainWindow && !mainWindow.isDestroyed()) {
+        await dialog.showMessageBox(mainWindow, {
+          type: "info",
+          title: "当前已是最新版本",
+          message: `当前版本 v${app.getVersion()} 已是最新。`,
+          buttons: ["好的"],
+        });
+        focusYouTubeView();
+      }
+      return;
+    }
+
+    log.warn("Update check returned error:", result.errorMessage);
+    if (manual && mainWindow && !mainWindow.isDestroyed()) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        title: "检查更新失败",
+        message: "暂时无法获取 GitHub Releases 最新版本信息。",
+        detail: result.errorMessage,
+        buttons: ["打开 Releases 页面", "关闭"],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response === 0) {
+        openSafeExternal(GITHUB_RELEASES_PAGE_URL);
+      }
+      focusYouTubeView();
+    }
+  } finally {
+    isCheckingUpdates = false;
+  }
+}
+
 function refreshMenu(): void {
   const menu = buildApplicationMenu({
+    checkForUpdates: () => {
+      void runUpdateCheck(true);
+    },
     signIn: () => {
       void openGoogleSignInWindow(
         isSignedInState ? GOOGLE_ACCOUNT_CHOOSER_URL : GOOGLE_SIGNIN_URL,
@@ -673,6 +792,9 @@ async function createMainWindow(): Promise<void> {
     setImmediate(focusYouTubeView);
   });
   mainWindow.on("show", () => {
+    if (youtubeView && !youtubeView.webContents.isDestroyed()) {
+      youtubeView.webContents.setAudioMuted(false);
+    }
     setImmediate(focusYouTubeView);
   });
 
@@ -696,6 +818,10 @@ async function createMainWindow(): Promise<void> {
 
     if (process.platform === "darwin" && !isQuitting) {
       event.preventDefault();
+      if (youtubeView && !youtubeView.webContents.isDestroyed()) {
+        youtubeView.webContents.setAudioMuted(true);
+      }
+      pauseYouTubePlayback();
       if (mainWindow?.isFullScreen()) {
         mainWindow.once("leave-full-screen", () => mainWindow?.hide());
         mainWindow.setFullScreen(false);
@@ -745,6 +871,14 @@ async function createMainWindow(): Promise<void> {
 
   loadUrlInYouTubeView(initialUrl);
   broadcastState();
+
+  if (startupUpdateTimer) {
+    clearTimeout(startupUpdateTimer);
+  }
+  startupUpdateTimer = setTimeout(() => {
+    startupUpdateTimer = null;
+    void runUpdateCheck(false);
+  }, 5000);
 }
 
 function registerIpcHandlers(): void {
@@ -810,6 +944,12 @@ function registerIpcHandlers(): void {
     void togglePictureInPicture().finally(() => {
       focusYouTubeView();
     });
+  });
+
+  ipcMain.on(IPC_CHANNELS.UPDATE_OPEN_DIALOG, () => {
+    if (availableUpdate) {
+      void showUpdateDialog(availableUpdate);
+    }
   });
 }
 
@@ -950,6 +1090,14 @@ if (!gotSingleInstanceLock) {
 
   app.on("before-quit", (event) => {
     isQuitting = true;
+    if (youtubeView && !youtubeView.webContents.isDestroyed()) {
+      youtubeView.webContents.setAudioMuted(true);
+    }
+    pauseYouTubePlayback();
+    if (startupUpdateTimer) {
+      clearTimeout(startupUpdateTimer);
+      startupUpdateTimer = null;
+    }
     persistBounds();
     if (sessionController && !didFlushBeforeQuit) {
       event.preventDefault();

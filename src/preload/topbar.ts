@@ -11,6 +11,7 @@ export interface YTDesktopBridge {
   openExternal: () => void;
   toggleAlwaysOnTop: () => void;
   togglePip: () => void;
+  openUpdateDialog: () => void;
   getState: () => Promise<AppTopbarState>;
   onStateUpdate: (callback: (state: AppTopbarState) => void) => () => void;
 }
@@ -26,6 +27,7 @@ const api: YTDesktopBridge = {
   toggleAlwaysOnTop: () =>
     ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_ALWAYS_ON_TOP),
   togglePip: () => ipcRenderer.send(IPC_CHANNELS.PLAYER_TOGGLE_PIP),
+  openUpdateDialog: () => ipcRenderer.send(IPC_CHANNELS.UPDATE_OPEN_DIALOG),
   getState: () => ipcRenderer.invoke(IPC_CHANNELS.STATE_GET),
   onStateUpdate: (callback) => {
     const listener = (
