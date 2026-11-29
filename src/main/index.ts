@@ -21,6 +21,7 @@ import {
 } from "~shared/types";
 import {
   FIREFOX_AUTH_UA,
+  GOOGLE_ACCOUNT_CHOOSER_URL,
   GOOGLE_SIGNIN_URL,
   isAllowedInAppUrl,
   isGoogleAuthHost,
@@ -393,25 +394,100 @@ function loadUrlInYouTubeView(url: string): void {
   });
 }
 
+async function promptSignOut(): Promise<void> {
+  if (!mainWindow || !sessionController) return;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["退出登录", "取消"],
+    defaultId: 0,
+    cancelId: 1,
+    title: "退出 Google 账号",
+    message: "确定要退出登录并清除本地 YouTube 会话与 Cookie 吗？",
+  });
+  if (response === 0) {
+    await sessionController.signOutAndClear(loadUrlInYouTubeView);
+  }
+}
+
+function focusYouTubeView(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || !youtubeView) return;
+  if (currentLoadError !== null) return;
+  if (authWindow && !authWindow.isDestroyed() && authWindow.isFocused()) return;
+  youtubeView.webContents.focus();
+}
+
+async function togglePictureInPicture(): Promise<void> {
+  if (!youtubeView || currentLoadError !== null) return;
+  const pipScript = `
+    (async () => {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return "exited";
+      }
+      const videos = Array.from(document.querySelectorAll("video"));
+      const active =
+        videos.find((v) => !v.paused && v.readyState >= 1 && v.videoWidth > 0) ||
+        (() => {
+          const main = document.querySelector("video.html5-main-video");
+          return main && main.readyState >= 1 && main.videoWidth > 0 ? main : null;
+        })() ||
+        videos.find((v) => v.readyState >= 1 && v.videoWidth > 0) ||
+        videos.find((v) => v.readyState >= 1 || Boolean(v.currentSrc));
+      if (!active || typeof active.requestPictureInPicture !== "function") {
+        return "no-video";
+      }
+      active.disablePictureInPicture = false;
+      active.removeAttribute("disablepictureinpicture");
+      await active.requestPictureInPicture();
+      return "entered";
+    })();
+  `;
+  try {
+    await youtubeView.webContents.executeJavaScript(pipScript, true);
+  } catch (err) {
+    log.warn("Failed to toggle Picture-in-Picture", err);
+  }
+}
+
+function showSignedInAccountMenu(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const accountMenu = Menu.buildFromTemplate([
+    { label: "Google 账号已登录", enabled: false },
+    { type: "separator" },
+    {
+      label: "切换 / 添加 Google 账号...",
+      click: () => {
+        void openGoogleSignInWindow(GOOGLE_ACCOUNT_CHOOSER_URL);
+      },
+    },
+    {
+      label: "管理 Google 账号",
+      click: () => {
+        openSafeExternal("https://myaccount.google.com/");
+      },
+    },
+    { type: "separator" },
+    {
+      label: "退出登录并清除会话",
+      click: () => {
+        void promptSignOut();
+      },
+    },
+  ]);
+  accountMenu.popup({
+    window: mainWindow,
+    callback: () => focusYouTubeView(),
+  });
+}
+
 function refreshMenu(): void {
   const menu = buildApplicationMenu({
     signIn: () => {
-      void openGoogleSignInWindow(GOOGLE_SIGNIN_URL);
+      void openGoogleSignInWindow(
+        isSignedInState ? GOOGLE_ACCOUNT_CHOOSER_URL : GOOGLE_SIGNIN_URL,
+      );
     },
-    signOut: async () => {
-      if (!mainWindow || !sessionController) return;
-      const { response } = await dialog.showMessageBox(mainWindow, {
-        type: "question",
-        buttons: ["退出登录", "取消"],
-        defaultId: 0,
-        cancelId: 1,
-        title: "退出 Google 账号",
-        message: "确定要退出登录并清除本地 YouTube 会话与 Cookie 吗？",
-      });
-      if (response === 0) {
-        await sessionController.signOutAndClear(loadUrlInYouTubeView);
-      }
-    },
+    signOut: () => promptSignOut(),
     reload: () => {
       currentLoadError = null;
       layoutYouTubeView();
@@ -454,7 +530,7 @@ function refreshMenu(): void {
       broadcastState();
     },
     togglePip: () => {
-      youtubeView?.webContents.send(IPC_CHANNELS.YOUTUBE_TOGGLE_PIP);
+      void togglePictureInPicture();
     },
     toggleDevTools: () => {
       if (!youtubeView) return;
@@ -584,9 +660,21 @@ async function createMainWindow(): Promise<void> {
     layoutYouTubeView();
   });
 
+  ytWC.on("did-finish-load", () => {
+    if (mainWindow?.isFocused()) {
+      focusYouTubeView();
+    }
+  });
+
   mainWindow.on("resize", layoutYouTubeView);
   mainWindow.on("enter-full-screen", layoutYouTubeView);
   mainWindow.on("leave-full-screen", layoutYouTubeView);
+  mainWindow.on("focus", () => {
+    setImmediate(focusYouTubeView);
+  });
+  mainWindow.on("show", () => {
+    setImmediate(focusYouTubeView);
+  });
 
   let boundsSaveTimer: NodeJS.Timeout | null = null;
   const scheduleBoundsSave = () => {
@@ -666,31 +754,40 @@ function registerIpcHandlers(): void {
     if (youtubeView?.webContents.navigationHistory.canGoBack()) {
       youtubeView.webContents.navigationHistory.goBack();
     }
+    focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_FORWARD, () => {
     if (youtubeView?.webContents.navigationHistory.canGoForward()) {
       youtubeView.webContents.navigationHistory.goForward();
     }
+    focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_RELOAD, () => {
     currentLoadError = null;
     layoutYouTubeView();
     youtubeView?.webContents.reload();
+    focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_HOME, () => {
     loadUrlInYouTubeView(YOUTUBE_HOME_URL);
+    focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_SIGN_IN, () => {
+    if (isSignedInState) {
+      showSignedInAccountMenu();
+      return;
+    }
     void openGoogleSignInWindow(GOOGLE_SIGNIN_URL);
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_COPY_URL, () => {
     const current = youtubeView?.webContents.getURL();
     if (current) clipboard.writeText(current);
+    focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_OPEN_EXTERNAL, () => {
@@ -706,10 +803,13 @@ function registerIpcHandlers(): void {
     saveConfig(persistedConfig);
     refreshMenu();
     broadcastState();
+    focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.PLAYER_TOGGLE_PIP, () => {
-    youtubeView?.webContents.send(IPC_CHANNELS.YOUTUBE_TOGGLE_PIP);
+    void togglePictureInPicture().finally(() => {
+      focusYouTubeView();
+    });
   });
 }
 
@@ -802,6 +902,7 @@ if (!gotSingleInstanceLock) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
+      setImmediate(focusYouTubeView);
     }
   });
 
@@ -833,6 +934,7 @@ if (!gotSingleInstanceLock) {
     if (mainWindow) {
       mainWindow.show();
       mainWindow.focus();
+      setImmediate(focusYouTubeView);
     } else {
       createMainWindow().catch((err) => {
         log.error("Failed to recreate main window", err);

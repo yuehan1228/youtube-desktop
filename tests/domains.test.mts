@@ -31,6 +31,7 @@ const {
   applyChromeRequestHeaders,
   cleanUserAgent,
   FIREFOX_AUTH_UA,
+  GOOGLE_ACCOUNT_CHOOSER_URL,
   GOOGLE_SIGNIN_URL,
   isAllowedInAppUrl,
   isGoogleAuthHost,
@@ -137,10 +138,12 @@ describe("YouTube & Google Auth domain validation", () => {
   it("validates in-app URLs and auth URLs accurately", () => {
     assert.equal(isAllowedInAppUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true);
     assert.equal(isAllowedInAppUrl(GOOGLE_SIGNIN_URL), true);
+    assert.equal(isAllowedInAppUrl(GOOGLE_ACCOUNT_CHOOSER_URL), true);
     assert.equal(isAllowedInAppUrl("https://github.com/"), false);
     assert.equal(isAllowedInAppUrl("javascript:alert(1)"), false);
 
     assert.equal(isGoogleAuthUrl(GOOGLE_SIGNIN_URL), true);
+    assert.equal(isGoogleAuthUrl(GOOGLE_ACCOUNT_CHOOSER_URL), true);
     assert.equal(
       isGoogleAuthUrl("https://www.youtube.com/signin?action_handle_signin=true"),
       true,

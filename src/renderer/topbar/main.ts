@@ -44,6 +44,9 @@ function renderState(state: AppTopbarState): void {
 
   btnAccount.classList.toggle("signed-in", state.isSignedIn);
   accountLabel.textContent = state.isSignedIn ? "已登录" : "登录 Google";
+  btnAccount.title = state.isSignedIn
+    ? "账号菜单（切换账号 / 退出登录）"
+    : "登录 Google 账号";
 
   if (state.loadError) {
     errorDetail.textContent = `错误码 ${state.loadError.code}: ${state.loadError.description}`;
@@ -51,6 +54,19 @@ function renderState(state: AppTopbarState): void {
   } else {
     errorOverlay.classList.add("hidden");
   }
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>(
+  "#topbar button",
+)) {
+  button.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+  });
+  button.addEventListener("click", () => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
 }
 
 btnBack.addEventListener("click", () => window.ytDesktop.back());

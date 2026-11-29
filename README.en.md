@@ -17,7 +17,7 @@ An unofficial macOS YouTube Desktop client built with Electron, TypeScript, and 
 
 ## Download & Installation
 
-Download `YouTube-Desktop-1.0.0-arm64.dmg` from the [Releases page](https://github.com/yuehan1228/youtube-desktop/releases):
+Download `YouTube-Desktop-1.0.1-arm64.dmg` from the [Releases page](https://github.com/yuehan1228/youtube-desktop/releases):
 
 1. Open the `.dmg` disk image and drag `YouTube Desktop.app` into `Applications`.
 2. Because this open-source build is not notarized with a paid Apple Developer ID certificate, if macOS reports that the app is damaged or cannot be verified on first launch, run:

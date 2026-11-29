@@ -6,6 +6,9 @@ export const FIREFOX_AUTH_UA =
 export const GOOGLE_SIGNIN_URL =
   "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fwww.youtube.com%252F";
 
+export const GOOGLE_ACCOUNT_CHOOSER_URL =
+  "https://accounts.google.com/AccountChooser?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fwww.youtube.com%252F";
+
 const YOUTUBE_HOSTS = new Set([
   "youtube.com",
   "www.youtube.com",

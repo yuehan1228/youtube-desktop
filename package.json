@@ -1,7 +1,7 @@
 {
   "name": "youtube-desktop",
   "productName": "YouTube Desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Unofficial macOS YouTube Desktop app with Google Account login and native desktop integration",
   "license": "MIT",

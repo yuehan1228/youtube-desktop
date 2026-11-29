@@ -17,7 +17,7 @@
 
 ## 下载与安装
 
-前往 [Releases 页面](https://github.com/yuehan1228/youtube-desktop/releases) 下载 `YouTube-Desktop-1.0.0-arm64.dmg`：
+前往 [Releases 页面](https://github.com/yuehan1228/youtube-desktop/releases) 下载 `YouTube-Desktop-1.0.1-arm64.dmg`：
 
 1. 双击打开 `.dmg` 镜像，将 `YouTube Desktop.app` 拖入右侧 `Applications` 文件夹。
 2. 由于本地/开源构建未使用付费 Apple Developer ID 签名，首次打开若遇到“已损坏”或“无法验证开发者”提示，可在终端执行以下命令移除隔离属性后再打开：
