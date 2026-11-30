@@ -31,6 +31,7 @@ const {
   applyChromeRequestHeaders,
   cleanUserAgent,
   FIREFOX_AUTH_UA,
+  getFirefoxAuthUserAgent,
   GOOGLE_ACCOUNT_CHOOSER_URL,
   GOOGLE_SIGNIN_URL,
   isAllowedInAppUrl,
@@ -40,6 +41,7 @@ const {
   isYouTubeBrowsePageUrl,
   isYouTubeHost,
   isYouTubeVideoUrl,
+  LINUX_FIREFOX_AUTH_UA,
   normalizeYouTubeDeepLink,
   shouldOpenVideoInLayer,
 } = await import("../src/main/domains.ts");
@@ -65,6 +67,22 @@ describe("cleanUserAgent", () => {
 
     assert.equal(cleanUserAgent(rawSpaced), expected);
     assert.equal(cleanUserAgent(rawEncoded), expected);
+  });
+
+  it("strips Electron and app tokens from Linux Chrome User-Agent", () => {
+    const rawLinux =
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) youtube-desktop/1.0.3 Chrome/146.0.0.0 Electron/45.2.2 Safari/537.36";
+    assert.equal(
+      cleanUserAgent(rawLinux),
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+    );
+  });
+});
+
+describe("getFirefoxAuthUserAgent", () => {
+  it("returns platform-appropriate Firefox auth User-Agent", () => {
+    assert.equal(getFirefoxAuthUserAgent("darwin"), FIREFOX_AUTH_UA);
+    assert.equal(getFirefoxAuthUserAgent("linux"), LINUX_FIREFOX_AUTH_UA);
   });
 });
 

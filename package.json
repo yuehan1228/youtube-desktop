@@ -3,7 +3,7 @@
   "productName": "YouTube Desktop",
   "version": "1.0.3",
   "private": true,
-  "description": "Unofficial macOS YouTube Desktop app with Google Account login and native desktop integration",
+  "description": "Unofficial YouTube Desktop app for macOS and Linux with Google Account login and native desktop integration",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,6 +16,7 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "build:dmg": "bash scripts/build-dmg.sh",
+    "build:deb": "bash scripts/build-deb.sh",
     "generate:icon": "node scripts/generate-icon.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mts"

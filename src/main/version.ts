@@ -75,6 +75,39 @@ export function selectMacDmgDownloadUrl(
   return (preferred ?? validDmgs[0]).browser_download_url ?? null;
 }
 
+function getLinuxArchCandidates(arch: string): string[] {
+  const normalized = arch.trim().toLowerCase();
+  if (normalized === "x64") return ["amd64", "x64", "x86_64"];
+  if (normalized === "arm64") return ["arm64", "aarch64"];
+  return normalized ? [normalized] : [];
+}
+
+/**
+ * Select the most suitable Linux .deb asset URL matching the current CPU arch,
+ * falling back to the first valid .deb asset.
+ */
+export function selectLinuxDebDownloadUrl(
+  assets: GitHubReleaseAsset[],
+  arch: string,
+): string | null {
+  const validDebs = assets.filter((asset) => {
+    const name = asset.name?.toLowerCase() ?? "";
+    const url = asset.browser_download_url ?? "";
+    return name.endsWith(".deb") && isSafeExternalUrl(url);
+  });
+  if (validDebs.length === 0) return null;
+
+  const archCandidates = getLinuxArchCandidates(arch);
+  const preferred =
+    archCandidates.length > 0
+      ? validDebs.find((asset) => {
+          const name = asset.name?.toLowerCase() ?? "";
+          return archCandidates.some((token) => name.includes(token));
+        })
+      : undefined;
+  return (preferred ?? validDebs[0]).browser_download_url ?? null;
+}
+
 function cleanReleaseNotes(rawBody: unknown): string {
   if (typeof rawBody !== "string") return "";
   const trimmed = rawBody.trim();
@@ -87,6 +120,7 @@ export function parseGitHubReleaseResponse(
   payload: unknown,
   currentVersion: string,
   arch: string,
+  platform: NodeJS.Platform = "darwin",
 ): UpdateCheckResult {
   if (!payload || typeof payload !== "object") {
     return { status: "error", errorMessage: "GitHub Releases 返回格式无效。" };
@@ -117,7 +151,9 @@ export function parseGitHubReleaseResponse(
     ? (record.assets as GitHubReleaseAsset[])
     : [];
   const downloadUrl =
-    selectMacDmgDownloadUrl(rawAssets, arch) ?? releaseUrl;
+    (platform === "linux"
+      ? selectLinuxDebDownloadUrl(rawAssets, arch)
+      : selectMacDmgDownloadUrl(rawAssets, arch)) ?? releaseUrl;
 
   return {
     status: "update-available",

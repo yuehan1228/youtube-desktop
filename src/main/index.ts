@@ -11,6 +11,7 @@ import {
   type WebContents,
 } from "electron";
 import log from "electron-log";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -21,7 +22,7 @@ import {
   type UpdateInfo,
 } from "~shared/types";
 import {
-  FIREFOX_AUTH_UA,
+  getFirefoxAuthUserAgent,
   GOOGLE_ACCOUNT_CHOOSER_URL,
   GOOGLE_SIGNIN_URL,
   isAllowedInAppUrl,
@@ -86,6 +87,14 @@ function openSafeExternal(rawUrl: string): void {
 
 function getTargetUrl(rawUrl: string): string {
   return normalizeYouTubeDeepLink(rawUrl) ?? YOUTUBE_HOME_URL;
+}
+
+function getAppIconPath(): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  const candidate = app.isPackaged
+    ? path.join(process.resourcesPath, "icon.png")
+    : path.join(app.getAppPath(), "assets", "icon.png");
+  return fsSync.existsSync(candidate) ? candidate : undefined;
 }
 
 function getActiveView(): WebContentsView | null {
@@ -231,6 +240,7 @@ function attachNavigationPolicy(
           width: 520,
           height: 700,
           title: "Google 登录",
+          icon: getAppIconPath(),
           autoHideMenuBar: true,
           webPreferences: {
             sandbox: true,
@@ -259,6 +269,7 @@ function attachNavigationPolicy(
             overrideBrowserWindowOptions: {
               width: 1120,
               height: 760,
+              icon: getAppIconPath(),
               autoHideMenuBar: true,
               webPreferences: {
                 sandbox: true,
@@ -312,6 +323,7 @@ function attachAuthPopupRules(wc: WebContents, partition: string): void {
           width: 520,
           height: 700,
           title: "Google 登录",
+          icon: getAppIconPath(),
           autoHideMenuBar: true,
           webPreferences: {
             sandbox: true,
@@ -328,24 +340,26 @@ function attachAuthPopupRules(wc: WebContents, partition: string): void {
   });
 
   wc.on("did-create-window", (childWindow) => {
+    const authUserAgent = getFirefoxAuthUserAgent();
     const unregisterChild = sessionController?.registerAuthWebContents(
       childWindow.webContents.id,
     );
     childWindow.webContents.once("destroyed", () => unregisterChild?.());
-    childWindow.webContents.setUserAgent(FIREFOX_AUTH_UA);
+    childWindow.webContents.setUserAgent(authUserAgent);
     attachAuthPopupRules(childWindow.webContents, partition);
     attachContextMenu(childWindow.webContents, openSafeExternal);
   });
 }
 
 async function openGoogleSignInWindow(targetUrl: string): Promise<void> {
+  const authUserAgent = getFirefoxAuthUserAgent();
   if (authWindow && !authWindow.isDestroyed()) {
     authWindow.show();
     authWindow.focus();
     const currentUrl = authWindow.webContents.getURL();
     if (targetUrl && currentUrl !== targetUrl) {
       authWindow.webContents
-        .loadURL(targetUrl, { userAgent: FIREFOX_AUTH_UA })
+        .loadURL(targetUrl, { userAgent: authUserAgent })
         .catch((err) => {
           log.warn("Failed to reload Google auth window", targetUrl, err);
         });
@@ -363,6 +377,7 @@ async function openGoogleSignInWindow(targetUrl: string): Promise<void> {
     height: 700,
     parent: mainWindow ?? undefined,
     title: "登录 Google 账号",
+    icon: getAppIconPath(),
     backgroundColor: "#ffffff",
     autoHideMenuBar: true,
     webPreferences: {
@@ -378,7 +393,7 @@ async function openGoogleSignInWindow(targetUrl: string): Promise<void> {
     win.webContents.id,
   );
   win.webContents.once("destroyed", () => unregister?.());
-  win.webContents.setUserAgent(FIREFOX_AUTH_UA);
+  win.webContents.setUserAgent(authUserAgent);
 
   attachAuthPopupRules(win.webContents, partition);
   attachContextMenu(win.webContents, openSafeExternal);
@@ -418,7 +433,7 @@ async function openGoogleSignInWindow(targetUrl: string): Promise<void> {
   });
 
   try {
-    await win.loadURL(targetUrl, { userAgent: FIREFOX_AUTH_UA });
+    await win.loadURL(targetUrl, { userAgent: authUserAgent });
   } catch (err) {
     log.warn("Failed to load Google sign-in window", targetUrl, err);
   }
@@ -785,12 +800,15 @@ function showSignedInAccountMenu(): void {
 
 async function showUpdateDialog(info: UpdateInfo): Promise<void> {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const isLinux = process.platform === "linux";
   const detailParts: string[] = [];
   if (info.notes) {
     detailParts.push(info.notes);
   }
   detailParts.push(
-    "下载新版 DMG 覆盖安装到 Applications 后，已登录的 Google 账号和设置会自动保留。",
+    isLinux
+      ? "下载新版 DEB 安装包并覆盖安装（如 sudo apt install ./YouTube-Desktop-*.deb）后，已登录的 Google 账号和设置会自动保留。"
+      : "下载新版 DMG 覆盖安装到 Applications 后，已登录的 Google 账号和设置会自动保留。",
   );
 
   const { response } = await dialog.showMessageBox(mainWindow, {
@@ -798,7 +816,12 @@ async function showUpdateDialog(info: UpdateInfo): Promise<void> {
     title: "发现新版本",
     message: `发现新版本 v${info.version}（当前版本 v${app.getVersion()}）`,
     detail: detailParts.join("\n\n"),
-    buttons: ["下载 DMG", "查看更新日志", "忽略此版本", "稍后提醒"],
+    buttons: [
+      isLinux ? "下载 DEB" : "下载 DMG",
+      "查看更新日志",
+      "忽略此版本",
+      "稍后提醒",
+    ],
     defaultId: 0,
     cancelId: 3,
   });
@@ -957,7 +980,9 @@ async function createMainWindow(): Promise<void> {
     minWidth: 900,
     minHeight: 600,
     title: "YouTube Desktop",
+    icon: getAppIconPath(),
     backgroundColor: "#0f0f0f",
+    autoHideMenuBar: process.platform !== "darwin",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     trafficLightPosition:
       process.platform === "darwin" ? { x: 14, y: 11 } : undefined,
@@ -1264,6 +1289,22 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     app.setAsDefaultProtocolClient("youtubedesktop");
+    if (process.platform === "linux") {
+      app.setAboutPanelOptions({
+        applicationName: "YouTube Desktop",
+        applicationVersion: app.getVersion(),
+        website: "https://github.com/yuehan1228/youtube-desktop",
+        iconPath: getAppIconPath(),
+      });
+      if (!pendingDeepLinkUrl) {
+        const initialArg = process.argv
+          .slice(1)
+          .find((arg) => normalizeYouTubeDeepLink(arg) !== null);
+        if (initialArg) {
+          pendingDeepLinkUrl = getTargetUrl(initialArg);
+        }
+      }
+    }
     registerAppProtocol();
     registerIpcHandlers();
     try {

@@ -49,6 +49,7 @@ const {
   isNewerVersion,
   parseGitHubReleaseResponse,
   parseSemver,
+  selectLinuxDebDownloadUrl,
   selectMacDmgDownloadUrl,
 } = await import("../src/main/version.ts");
 
@@ -102,6 +103,41 @@ describe("selectMacDmgDownloadUrl", () => {
   });
 });
 
+describe("selectLinuxDebDownloadUrl", () => {
+  it("prefers matching arch DEB and rejects unsafe URLs", () => {
+    const assets = [
+      {
+        name: "YouTube-Desktop-1.0.3-amd64.deb",
+        browser_download_url: "https://github.com/example/amd64.deb",
+      },
+      {
+        name: "YouTube-Desktop-1.0.3-arm64.deb",
+        browser_download_url: "https://github.com/example/arm64.deb",
+      },
+      {
+        name: "YouTube-Desktop-1.0.3-bad.deb",
+        browser_download_url: "javascript:alert(1)",
+      },
+    ];
+
+    assert.equal(
+      selectLinuxDebDownloadUrl(assets, "x64"),
+      "https://github.com/example/amd64.deb",
+    );
+    assert.equal(
+      selectLinuxDebDownloadUrl(assets, "arm64"),
+      "https://github.com/example/arm64.deb",
+    );
+    assert.equal(
+      selectLinuxDebDownloadUrl(
+        [{ name: "evil.deb", browser_download_url: "file:///tmp/evil.deb" }],
+        "x64",
+      ),
+      null,
+    );
+  });
+});
+
 describe("parseGitHubReleaseResponse", () => {
   it("returns update-available with DMG url for newer stable releases", () => {
     const res = parseGitHubReleaseResponse(
@@ -128,6 +164,39 @@ describe("parseGitHubReleaseResponse", () => {
       assert.equal(res.info.version, "1.0.2");
       assert.equal(res.info.notes, "Fix focus & PiP");
       assert.match(res.info.downloadUrl, /YouTube-Desktop-1\.0\.2-arm64\.dmg$/);
+    }
+  });
+
+  it("returns update-available with DEB url for newer stable Linux releases", () => {
+    const res = parseGitHubReleaseResponse(
+      {
+        tag_name: "v1.0.4",
+        html_url: "https://github.com/yuehan1228/youtube-desktop/releases/tag/v1.0.4",
+        body: "Ubuntu DEB support",
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: "YouTube-Desktop-1.0.4-arm64.dmg",
+            browser_download_url:
+              "https://github.com/yuehan1228/youtube-desktop/releases/download/v1.0.4/YouTube-Desktop-1.0.4-arm64.dmg",
+          },
+          {
+            name: "YouTube-Desktop-1.0.4-amd64.deb",
+            browser_download_url:
+              "https://github.com/yuehan1228/youtube-desktop/releases/download/v1.0.4/YouTube-Desktop-1.0.4-amd64.deb",
+          },
+        ],
+      },
+      "1.0.3",
+      "x64",
+      "linux",
+    );
+
+    assert.equal(res.status, "update-available");
+    if (res.status === "update-available") {
+      assert.equal(res.info.version, "1.0.4");
+      assert.match(res.info.downloadUrl, /YouTube-Desktop-1\.0\.4-amd64\.deb$/);
     }
   });
 

@@ -35,7 +35,12 @@ export async function checkForUpdates(
     }
 
     const payload: unknown = await response.json();
-    return parseGitHubReleaseResponse(payload, currentVersion, process.arch);
+    return parseGitHubReleaseResponse(
+      payload,
+      currentVersion,
+      process.arch,
+      process.platform,
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "网络连接失败，请稍后重试。";

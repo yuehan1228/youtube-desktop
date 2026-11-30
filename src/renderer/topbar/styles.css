@@ -38,7 +38,8 @@ body {
   overflow: hidden;
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Ubuntu",
+    "Noto Sans CJK SC", "WenQuanYi Micro Hei", "PingFang SC",
     "Helvetica Neue", sans-serif;
   user-select: none;
 }

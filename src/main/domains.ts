@@ -3,6 +3,15 @@ export const YOUTUBE_HOME_URL = "https://www.youtube.com/";
 export const FIREFOX_AUTH_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0";
 
+export const LINUX_FIREFOX_AUTH_UA =
+  "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
+
+export function getFirefoxAuthUserAgent(
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "linux" ? LINUX_FIREFOX_AUTH_UA : FIREFOX_AUTH_UA;
+}
+
 export const GOOGLE_SIGNIN_URL =
   "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fwww.youtube.com%252F";
 

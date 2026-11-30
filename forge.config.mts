@@ -10,6 +10,7 @@ const config = {
     appBundleId: "app.youtubedesktop.macos",
     appCategoryType: "public.app-category.video",
     icon: "assets/icon",
+    extraResource: ["assets/icon.png"],
     asar: true,
     protocols: [
       {

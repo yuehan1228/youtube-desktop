@@ -32,9 +32,28 @@ const btnErrorHome = document.getElementById(
 ) as HTMLButtonElement;
 
 let copyFeedbackTimer: number | null = null;
+let appliedPlatformTooltips: NodeJS.Platform | null = null;
+
+function applyPlatformTooltips(platform: NodeJS.Platform): void {
+  if (appliedPlatformTooltips === platform) return;
+  appliedPlatformTooltips = platform;
+  const isMac = platform === "darwin";
+
+  btnBack.title = isMac ? "后退 (⌘[)" : "后退 (Ctrl+[)";
+  btnForward.title = isMac ? "前进 (⌘])" : "前进 (Ctrl+])";
+  btnReload.title = isMac ? "刷新 (⌘R)" : "刷新 (Ctrl+R)";
+  btnHome.title = isMac ? "YouTube 首页 (⇧⌘H)" : "YouTube 首页 (Ctrl+Shift+H)";
+  btnPip.title = isMac ? "画中画 (⇧⌘P)" : "画中画 (Ctrl+Shift+P)";
+  btnPin.title = isMac ? "窗口置顶 (⇧⌘T)" : "窗口置顶 (Ctrl+Shift+T)";
+  btnCopy.title = isMac ? "复制当前链接 (⇧⌘C)" : "复制当前链接 (Ctrl+Shift+C)";
+  btnExternal.title = isMac
+    ? "在浏览器中打开 (⇧⌘O)"
+    : "在浏览器中打开 (Ctrl+Shift+O)";
+}
 
 function renderState(state: AppTopbarState): void {
   document.body.classList.toggle("platform-darwin", state.platform === "darwin");
+  applyPlatformTooltips(state.platform);
 
   btnBack.disabled = !state.canGoBack;
   btnForward.disabled = !state.canGoForward;

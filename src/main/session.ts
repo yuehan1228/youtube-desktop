@@ -4,7 +4,7 @@ import {
   applyAuthRequestHeaders,
   applyChromeRequestHeaders,
   cleanUserAgent,
-  FIREFOX_AUTH_UA,
+  getFirefoxAuthUserAgent,
   isAllowedInAppUrl,
   isYouTubeHost,
   YOUTUBE_HOME_URL,
@@ -66,6 +66,7 @@ export function configureYouTubeSession(
 ): YouTubeSessionController {
   const ytSession = session.fromPartition(getYouTubePartition());
   const authWebContentsIds = new Set<number>();
+  const authUserAgent = getFirefoxAuthUserAgent();
 
   const rawUA = ytSession.getUserAgent();
   const cleanChromeUA = cleanUserAgent(rawUA, [
@@ -90,7 +91,7 @@ export function configureYouTubeSession(
         cancel: false,
         requestHeaders: applyAuthRequestHeaders(
           details.requestHeaders,
-          FIREFOX_AUTH_UA,
+          authUserAgent,
         ),
       });
       return;

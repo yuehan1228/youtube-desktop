@@ -67,7 +67,7 @@ export function buildApplicationMenu(actions: AppMenuActions): Menu {
 
   const template: MenuItemConstructorOptions[] = [
     {
-      label: app.name,
+      label: isMac ? app.name : "应用",
       submenu: appSubmenu,
     },
     {
@@ -173,9 +173,9 @@ export function buildApplicationMenu(actions: AppMenuActions): Menu {
       label: "窗口",
       submenu: [
         { role: "minimize", label: "最小化" },
-        { role: "zoom", label: "缩放" },
         ...(isMac
           ? ([
+              { role: "zoom", label: "缩放" },
               { type: "separator" },
               { role: "front", label: "前置全部窗口" },
               { type: "separator" },
