@@ -31,29 +31,65 @@ export function loadConfig(): PersistedConfig {
       return { ...DEFAULT_CONFIG };
     }
     const raw = fs.readFileSync(configPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<PersistedConfig>;
-    return {
-      ...DEFAULT_CONFIG,
-      ...parsed,
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...DEFAULT_CONFIG };
+    }
+    const record = parsed as Record<string, unknown>;
+    const config: PersistedConfig = {
       zoomFactor:
-        typeof parsed.zoomFactor === "number" &&
-        parsed.zoomFactor >= 0.5 &&
-        parsed.zoomFactor <= 2.5
-          ? parsed.zoomFactor
+        typeof record.zoomFactor === "number" &&
+        Number.isFinite(record.zoomFactor) &&
+        record.zoomFactor >= 0.5 &&
+        record.zoomFactor <= 2
+          ? record.zoomFactor
           : DEFAULT_CONFIG.zoomFactor,
       restoreLastUrl:
-        typeof parsed.restoreLastUrl === "boolean"
-          ? parsed.restoreLastUrl
+        typeof record.restoreLastUrl === "boolean"
+          ? record.restoreLastUrl
           : DEFAULT_CONFIG.restoreLastUrl,
       alwaysOnTop:
-        typeof parsed.alwaysOnTop === "boolean"
-          ? parsed.alwaysOnTop
+        typeof record.alwaysOnTop === "boolean"
+          ? record.alwaysOnTop
           : DEFAULT_CONFIG.alwaysOnTop,
-      ignoredUpdateVersion:
-        typeof parsed.ignoredUpdateVersion === "string"
-          ? parsed.ignoredUpdateVersion
-          : undefined,
     };
+
+    if (typeof record.lastUrl === "string") {
+      config.lastUrl = record.lastUrl;
+    }
+    if (typeof record.ignoredUpdateVersion === "string") {
+      config.ignoredUpdateVersion = record.ignoredUpdateVersion;
+    }
+    if (
+      record.windowBounds &&
+      typeof record.windowBounds === "object" &&
+      !Array.isArray(record.windowBounds)
+    ) {
+      const wb = record.windowBounds as Record<string, unknown>;
+      if (
+        typeof wb.width === "number" &&
+        Number.isFinite(wb.width) &&
+        typeof wb.height === "number" &&
+        Number.isFinite(wb.height)
+      ) {
+        const bounds: WindowBounds = {
+          width: wb.width,
+          height: wb.height,
+        };
+        if (typeof wb.x === "number" && Number.isFinite(wb.x)) {
+          bounds.x = wb.x;
+        }
+        if (typeof wb.y === "number" && Number.isFinite(wb.y)) {
+          bounds.y = wb.y;
+        }
+        if (typeof wb.isMaximized === "boolean") {
+          bounds.isMaximized = wb.isMaximized;
+        }
+        config.windowBounds = bounds;
+      }
+    }
+
+    return config;
   } catch (err) {
     log.warn("Failed to load persisted config, using defaults", err);
     return { ...DEFAULT_CONFIG };

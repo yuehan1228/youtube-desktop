@@ -75,6 +75,9 @@ let currentLoadError: LoadErrorInfo | null = null;
 let pendingDeepLinkUrl: string | null = null;
 let availableUpdate: UpdateInfo | null = null;
 let isCheckingUpdates = false;
+let isOpeningAuthWindow = false;
+let pendingAuthTargetUrl: string | null = null;
+let createMainWindowPromise: Promise<void> | null = null;
 let startupUpdateTimer: NodeJS.Timeout | null = null;
 
 function openSafeExternal(rawUrl: string): void {
@@ -101,21 +104,32 @@ function getActiveView(): WebContentsView | null {
   return viewStack.length > 0 ? viewStack[viewStack.length - 1] : null;
 }
 
-function canNavigateBack(): boolean {
+function getActiveWebContents(): WebContents | null {
   const active = getActiveView();
-  if (!active || active.webContents.isDestroyed()) return false;
-  return active.webContents.navigationHistory.canGoBack() || viewStack.length > 1;
+  return active && !active.webContents.isDestroyed() ? active.webContents : null;
+}
+
+function persistUrlIfAllowed(url: string): void {
+  if (shouldPersistUrl(url)) {
+    persistedConfig = { ...persistedConfig, lastUrl: url };
+    saveConfig(persistedConfig);
+  }
+}
+
+function canNavigateBack(): boolean {
+  const wc = getActiveWebContents();
+  if (!wc) return false;
+  return wc.navigationHistory.canGoBack() || viewStack.length > 1;
 }
 
 function canNavigateForward(): boolean {
-  const active = getActiveView();
-  if (!active || active.webContents.isDestroyed()) return false;
-  return active.webContents.navigationHistory.canGoForward();
+  const wc = getActiveWebContents();
+  if (!wc) return false;
+  return wc.navigationHistory.canGoForward();
 }
 
 function buildState(): AppTopbarState {
-  const active = getActiveView();
-  const wc = active && !active.webContents.isDestroyed() ? active.webContents : null;
+  const wc = getActiveWebContents();
   const currentUrl = wc ? wc.getURL() : YOUTUBE_HOME_URL;
   const title = wc ? wc.getTitle() || "YouTube" : "YouTube";
 
@@ -161,8 +175,11 @@ function layoutYouTubeView(): void {
 }
 
 function persistBounds(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const bounds = mainWindow.getBounds();
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) {
+    return;
+  }
+  const isMaximized = mainWindow.isMaximized();
+  const bounds = mainWindow.getNormalBounds();
   persistedConfig = {
     ...persistedConfig,
     windowBounds: {
@@ -170,7 +187,7 @@ function persistBounds(): void {
       y: bounds.y,
       width: bounds.width,
       height: bounds.height,
-      isMaximized: mainWindow.isMaximized(),
+      isMaximized,
     },
   };
   saveConfig(persistedConfig);
@@ -186,6 +203,107 @@ function applyZoomFactor(nextFactor: number): void {
   }
   saveConfig(persistedConfig);
   broadcastState();
+}
+
+function isBlankPopupUrl(url: string): boolean {
+  return url === "" || url === "about:blank";
+}
+
+function isAuthPopupUrl(url: string): boolean {
+  return isBlankPopupUrl(url) || isGoogleAuthUrl(url);
+}
+
+function registerAuthWebContentsForWindow(wc: WebContents): void {
+  const unregister = sessionController?.registerAuthWebContents(wc.id);
+  wc.once("destroyed", () => unregister?.());
+  wc.setUserAgent(getFirefoxAuthUserAgent());
+}
+
+function attachDeferredBlankPopupRules(
+  childWindow: BrowserWindow,
+  partition: string,
+  navigatePrimary?: (url: string) => void,
+): void {
+  const childWc = childWindow.webContents;
+  let promotedToAuth = false;
+
+  const promoteIfAuth = (targetUrl: string) => {
+    if (!promotedToAuth && isGoogleAuthUrl(targetUrl)) {
+      promotedToAuth = true;
+      registerAuthWebContentsForWindow(childWc);
+    }
+  };
+
+  const handleNavigation = (event: Electron.Event, url: string) => {
+    if (!isAllowedInAppUrl(url)) {
+      event.preventDefault();
+      openSafeExternal(url);
+      if (isBlankPopupUrl(childWc.getURL()) && !childWindow.isDestroyed()) {
+        childWindow.close();
+      }
+      return;
+    }
+    promoteIfAuth(url);
+  };
+
+  childWc.on("will-navigate", handleNavigation);
+  childWc.on("will-redirect", (event, url) => {
+    if (!event.isMainFrame) return;
+    handleNavigation(event, url);
+  });
+
+  childWc.setWindowOpenHandler(({ url }) => {
+    if (isAuthPopupUrl(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 700,
+          ...(isGoogleAuthUrl(url) || promotedToAuth
+            ? { title: "Google 登录" }
+            : {}),
+          icon: getAppIconPath(),
+          autoHideMenuBar: true,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            partition,
+          },
+        },
+      };
+    }
+
+    if (!promotedToAuth) {
+      try {
+        const parsed = new URL(url);
+        if (isYouTubeHost(parsed.hostname)) {
+          navigatePrimary?.(url);
+          return { action: "deny" };
+        }
+      } catch {
+        // Fall through to external handling.
+      }
+    }
+
+    openSafeExternal(url);
+    return { action: "deny" };
+  });
+
+  childWc.on("did-create-window", (nestedWindow, details) => {
+    if (promotedToAuth || isGoogleAuthUrl(details.url)) {
+      registerAuthWebContentsForWindow(nestedWindow.webContents);
+      attachAuthPopupRules(nestedWindow.webContents, partition);
+    } else if (isBlankPopupUrl(details.url)) {
+      attachDeferredBlankPopupRules(nestedWindow, partition, navigatePrimary);
+    } else {
+      attachNavigationPolicy(nestedWindow.webContents, partition, {
+        isPopup: true,
+        navigatePrimary,
+      });
+    }
+    attachContextMenu(nestedWindow.webContents, openSafeExternal);
+  });
 }
 
 function attachNavigationPolicy(
@@ -213,12 +331,13 @@ function attachNavigationPolicy(
   });
 
   wc.on("will-redirect", (event, url) => {
+    if (!event.isMainFrame) return;
     if (!isAllowedInAppUrl(url)) {
       event.preventDefault();
       openSafeExternal(url);
       return;
     }
-    if (!options.isPopup && event.isMainFrame) {
+    if (!options.isPopup) {
       try {
         const parsed = new URL(url);
         if (isGoogleAuthHost(parsed.hostname)) {
@@ -233,13 +352,31 @@ function attachNavigationPolicy(
 
   wc.setWindowOpenHandler(({ url, disposition }) => {
     // Google sign-in, 2FA, and passkey flows often open about:blank or Google auth popups.
-    if (url === "" || url === "about:blank" || isGoogleAuthUrl(url)) {
+    if (isGoogleAuthUrl(url)) {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
           width: 520,
           height: 700,
           title: "Google 登录",
+          icon: getAppIconPath(),
+          autoHideMenuBar: true,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            partition,
+          },
+        },
+      };
+    }
+
+    if (isBlankPopupUrl(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 700,
           icon: getAppIconPath(),
           autoHideMenuBar: true,
           webPreferences: {
@@ -291,11 +428,23 @@ function attachNavigationPolicy(
     return { action: "deny" };
   });
 
-  wc.on("did-create-window", (childWindow) => {
-    attachNavigationPolicy(childWindow.webContents, partition, {
-      isPopup: true,
-      navigatePrimary: options.navigatePrimary,
-    });
+  wc.on("did-create-window", (childWindow, details) => {
+    // Keep window.opener intact for auth popups while applying Firefox UA + stripped Sec-CH-UA*.
+    if (isGoogleAuthUrl(details.url)) {
+      registerAuthWebContentsForWindow(childWindow.webContents);
+      attachAuthPopupRules(childWindow.webContents, partition);
+    } else if (isBlankPopupUrl(details.url)) {
+      attachDeferredBlankPopupRules(
+        childWindow,
+        partition,
+        options.navigatePrimary,
+      );
+    } else {
+      attachNavigationPolicy(childWindow.webContents, partition, {
+        isPopup: true,
+        navigatePrimary: options.navigatePrimary,
+      });
+    }
     attachContextMenu(childWindow.webContents, openSafeExternal);
   });
 }
@@ -309,6 +458,7 @@ function attachAuthPopupRules(wc: WebContents, partition: string): void {
   });
 
   wc.on("will-redirect", (event, url) => {
+    if (!event.isMainFrame) return;
     if (!isAllowedInAppUrl(url)) {
       event.preventDefault();
       openSafeExternal(url);
@@ -316,7 +466,7 @@ function attachAuthPopupRules(wc: WebContents, partition: string): void {
   });
 
   wc.setWindowOpenHandler(({ url }) => {
-    if (url === "" || url === "about:blank" || isGoogleAuthUrl(url)) {
+    if (isAuthPopupUrl(url)) {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -340,12 +490,7 @@ function attachAuthPopupRules(wc: WebContents, partition: string): void {
   });
 
   wc.on("did-create-window", (childWindow) => {
-    const authUserAgent = getFirefoxAuthUserAgent();
-    const unregisterChild = sessionController?.registerAuthWebContents(
-      childWindow.webContents.id,
-    );
-    childWindow.webContents.once("destroyed", () => unregisterChild?.());
-    childWindow.webContents.setUserAgent(authUserAgent);
+    registerAuthWebContentsForWindow(childWindow.webContents);
     attachAuthPopupRules(childWindow.webContents, partition);
     attachContextMenu(childWindow.webContents, openSafeExternal);
   });
@@ -367,75 +512,97 @@ async function openGoogleSignInWindow(targetUrl: string): Promise<void> {
     return;
   }
 
-  if (!isSignedInState && sessionController) {
-    await sessionController.clearGoogleAuthCookies();
+  if (isOpeningAuthWindow) {
+    pendingAuthTargetUrl = targetUrl;
+    return;
   }
 
-  const partition = getYouTubePartition();
-  const win = new BrowserWindow({
-    width: 520,
-    height: 700,
-    parent: mainWindow ?? undefined,
-    title: "登录 Google 账号",
-    icon: getAppIconPath(),
-    backgroundColor: "#ffffff",
-    autoHideMenuBar: true,
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      partition,
-    },
-  });
-  authWindow = win;
-
-  const unregister = sessionController?.registerAuthWebContents(
-    win.webContents.id,
-  );
-  win.webContents.once("destroyed", () => unregister?.());
-  win.webContents.setUserAgent(authUserAgent);
-
-  attachAuthPopupRules(win.webContents, partition);
-  attachContextMenu(win.webContents, openSafeExternal);
-
-  let completingAuth = false;
-  win.webContents.on("did-navigate", async (_event, url) => {
-    if (completingAuth) return;
-    try {
-      const parsed = new URL(url);
-      if (isYouTubeHost(parsed.hostname) && !isGoogleAuthUrl(url)) {
-        completingAuth = true;
-        if (sessionController) {
-          await sessionController.flush();
-          isSignedInState = await checkIsSignedIn(sessionController.ytSession);
-        }
-        loadUrlInYouTubeView(url);
-        if (!win.isDestroyed()) {
-          win.close();
-        }
-        mainWindow?.show();
-        mainWindow?.focus();
-        broadcastState();
-      }
-    } catch {
-      // Ignore unparseable URLs.
-    }
-  });
-
-  win.on("closed", async () => {
-    if (authWindow === win) {
-      authWindow = null;
-    }
-    if (sessionController) {
-      isSignedInState = await checkIsSignedIn(sessionController.ytSession);
-    }
-    broadcastState();
-  });
+  isOpeningAuthWindow = true;
+  let win: BrowserWindow | null = null;
+  let finalTargetUrl = targetUrl;
 
   try {
-    await win.loadURL(targetUrl, { userAgent: authUserAgent });
+    if (!isSignedInState && sessionController) {
+      await sessionController.clearGoogleAuthCookies();
+    }
+
+    if (isQuitting || !mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    if (authWindow && !authWindow.isDestroyed()) {
+      authWindow.show();
+      authWindow.focus();
+      return;
+    }
+
+    finalTargetUrl = pendingAuthTargetUrl ?? targetUrl;
+    const partition = getYouTubePartition();
+    win = new BrowserWindow({
+      width: 520,
+      height: 700,
+      parent: mainWindow,
+      title: "登录 Google 账号",
+      icon: getAppIconPath(),
+      backgroundColor: "#ffffff",
+      autoHideMenuBar: true,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        partition,
+      },
+    });
+    authWindow = win;
+
+    registerAuthWebContentsForWindow(win.webContents);
+
+    attachAuthPopupRules(win.webContents, partition);
+    attachContextMenu(win.webContents, openSafeExternal);
+
+    let completingAuth = false;
+    win.webContents.on("did-navigate", async (_event, url) => {
+      if (completingAuth) return;
+      try {
+        const parsed = new URL(url);
+        if (isYouTubeHost(parsed.hostname) && !isGoogleAuthUrl(url)) {
+          completingAuth = true;
+          if (sessionController) {
+            await sessionController.flush();
+            isSignedInState = await checkIsSignedIn(sessionController.ytSession);
+          }
+          clearStackedViewsToRoot();
+          loadUrlInYouTubeView(url);
+          if (win && !win.isDestroyed()) {
+            win.close();
+          }
+          mainWindow?.show();
+          mainWindow?.focus();
+          broadcastState();
+        }
+      } catch {
+        // Ignore unparseable URLs.
+      }
+    });
+
+    win.on("closed", async () => {
+      if (authWindow === win) {
+        authWindow = null;
+      }
+      if (sessionController) {
+        isSignedInState = await checkIsSignedIn(sessionController.ytSession);
+      }
+      broadcastState();
+    });
+  } finally {
+    isOpeningAuthWindow = false;
+    pendingAuthTargetUrl = null;
+  }
+
+  if (!win || win.isDestroyed()) return;
+  try {
+    await win.loadURL(finalTargetUrl, { userAgent: authUserAgent });
   } catch (err) {
-    log.warn("Failed to load Google sign-in window", targetUrl, err);
+    log.warn("Failed to load Google sign-in window", finalTargetUrl, err);
   }
 }
 
@@ -507,7 +674,14 @@ function clearStackedViewsToRoot(): void {
       // Already attached.
     }
     if (!rootView.webContents.isDestroyed()) {
+      rootView.webContents.setBackgroundThrottling(false);
       rootView.webContents.setAudioMuted(!mainWindow.isVisible());
+      if (rootView.webContents.isCrashed()) {
+        rootView.webContents.reload();
+      }
+      isLoadingState = rootView.webContents.isLoading();
+    } else {
+      isLoadingState = false;
     }
     isHtmlFullscreen = false;
     currentLoadError = null;
@@ -543,13 +717,6 @@ function createYouTubeView(partition: string): WebContentsView {
     goForward: () => navigateForward(),
   });
 
-  const persistCurrentUrl = (url: string) => {
-    if (shouldPersistUrl(url)) {
-      persistedConfig = { ...persistedConfig, lastUrl: url };
-      saveConfig(persistedConfig);
-    }
-  };
-
   wc.on("did-start-loading", () => {
     if (getActiveView() !== view) return;
     isLoadingState = true;
@@ -566,13 +733,13 @@ function createYouTubeView(partition: string): WebContentsView {
     if (getActiveView() !== view) return;
     currentLoadError = null;
     layoutYouTubeView();
-    persistCurrentUrl(url);
+    persistUrlIfAllowed(url);
     broadcastState();
   });
 
   wc.on("did-navigate-in-page", (_event, url) => {
     if (getActiveView() !== view) return;
-    persistCurrentUrl(url);
+    persistUrlIfAllowed(url);
     broadcastState();
   });
 
@@ -592,6 +759,18 @@ function createYouTubeView(partition: string): WebContentsView {
       broadcastState();
     },
   );
+
+  wc.on("render-process-gone", (_event, details) => {
+    log.error("YouTube render process gone", details.reason, details.exitCode);
+    if (getActiveView() !== view) return;
+    currentLoadError = {
+      code: details.exitCode,
+      description: `渲染进程异常退出 (${details.reason})`,
+    };
+    isLoadingState = false;
+    layoutYouTubeView();
+    broadcastState();
+  });
 
   wc.on("enter-html-full-screen", () => {
     if (getActiveView() !== view) return;
@@ -633,6 +812,9 @@ function openVideoLayer(url: string): void {
     return;
   }
 
+  if (!current.webContents.isDestroyed()) {
+    current.webContents.setBackgroundThrottling(true);
+  }
   const nextView = createYouTubeView(getYouTubePartition());
   try {
     mainWindow.contentView.removeChildView(current);
@@ -656,11 +838,11 @@ function openVideoLayer(url: string): void {
 }
 
 function navigateBack(): void {
-  const active = getActiveView();
-  if (!active || active.webContents.isDestroyed()) return;
+  const wc = getActiveWebContents();
+  if (!wc) return;
 
-  if (active.webContents.navigationHistory.canGoBack()) {
-    active.webContents.navigationHistory.goBack();
+  if (wc.navigationHistory.canGoBack()) {
+    wc.navigationHistory.goBack();
     return;
   }
 
@@ -672,36 +854,40 @@ function navigateBack(): void {
 
     isHtmlFullscreen = false;
     currentLoadError = null;
-    isLoadingState = false;
 
+    const prevWc = getActiveWebContents();
     const prev = getActiveView();
-    if (prev && !prev.webContents.isDestroyed()) {
+    if (prev && prevWc) {
       mainWindow.contentView.addChildView(prev);
-      prev.webContents.setAudioMuted(false);
+      prevWc.setBackgroundThrottling(false);
+      prevWc.setAudioMuted(!mainWindow.isVisible());
+      if (prevWc.isCrashed()) {
+        prevWc.reload();
+      }
+      isLoadingState = prevWc.isLoading();
+      persistUrlIfAllowed(prevWc.getURL());
       layoutYouTubeView();
       focusYouTubeView();
       broadcastState();
+    } else {
+      isLoadingState = false;
     }
   }
 }
 
 function navigateForward(): void {
-  const active = getActiveView();
-  if (
-    active &&
-    !active.webContents.isDestroyed() &&
-    active.webContents.navigationHistory.canGoForward()
-  ) {
-    active.webContents.navigationHistory.goForward();
+  const wc = getActiveWebContents();
+  if (wc && wc.navigationHistory.canGoForward()) {
+    wc.navigationHistory.goForward();
   }
 }
 
 function loadUrlInYouTubeView(url: string): void {
-  const active = getActiveView();
-  if (!active || active.webContents.isDestroyed()) return;
+  const wc = getActiveWebContents();
+  if (!wc) return;
   currentLoadError = null;
   layoutYouTubeView();
-  active.webContents.loadURL(url).catch((err) => {
+  wc.loadURL(url).catch((err) => {
     log.warn("Failed to load URL in YouTube view", url, err);
   });
 }
@@ -717,23 +903,26 @@ async function promptSignOut(): Promise<void> {
     message: "确定要退出登录并清除本地 YouTube 会话与 Cookie 吗？",
   });
   if (response === 0) {
+    if (authWindow && !authWindow.isDestroyed()) {
+      authWindow.close();
+    }
     clearStackedViewsToRoot();
     await sessionController.signOutAndClear(loadUrlInYouTubeView);
   }
 }
 
 function focusYouTubeView(): void {
-  const active = getActiveView();
-  if (!mainWindow || mainWindow.isDestroyed() || !active) return;
-  if (active.webContents.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wc = getActiveWebContents();
+  if (!wc) return;
   if (currentLoadError !== null) return;
   if (authWindow && !authWindow.isDestroyed() && authWindow.isFocused()) return;
-  active.webContents.focus();
+  wc.focus();
 }
 
 async function togglePictureInPicture(): Promise<void> {
-  const active = getActiveView();
-  if (!active || active.webContents.isDestroyed() || currentLoadError !== null) {
+  const wc = getActiveWebContents();
+  if (!wc || currentLoadError !== null) {
     return;
   }
   const pipScript = `
@@ -761,7 +950,7 @@ async function togglePictureInPicture(): Promise<void> {
     })();
   `;
   try {
-    await active.webContents.executeJavaScript(pipScript, true);
+    await wc.executeJavaScript(pipScript, true);
   } catch (err) {
     log.warn("Failed to toggle Picture-in-Picture", err);
   }
@@ -801,36 +990,55 @@ function showSignedInAccountMenu(): void {
 async function showUpdateDialog(info: UpdateInfo): Promise<void> {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const isLinux = process.platform === "linux";
+  const hasDirectInstaller = info.downloadUrl !== info.releaseUrl;
   const detailParts: string[] = [];
   if (info.notes) {
     detailParts.push(info.notes);
   }
   detailParts.push(
-    isLinux
-      ? "下载新版 DEB 安装包并覆盖安装（如 sudo apt install ./YouTube-Desktop-*.deb）后，已登录的 Google 账号和设置会自动保留。"
-      : "下载新版 DMG 覆盖安装到 Applications 后，已登录的 Google 账号和设置会自动保留。",
+    hasDirectInstaller
+      ? isLinux
+        ? "下载新版 DEB 安装包并覆盖安装（如 sudo apt install ./YouTube-Desktop-*.deb）后，已登录的 Google 账号和设置会自动保留。"
+        : "下载新版 DMG 覆盖安装到 Applications 后，已登录的 Google 账号和设置会自动保留。"
+      : "当前系统架构暂无匹配的直链安装包，可前往 GitHub Releases 页面查看并下载。",
   );
+
+  const buttons = hasDirectInstaller
+    ? [
+        isLinux ? "下载 DEB" : "下载 DMG",
+        "查看更新日志",
+        "忽略此版本",
+        "稍后提醒",
+      ]
+    : ["前往 Releases 页面", "忽略此版本", "稍后提醒"];
 
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: "info",
     title: "发现新版本",
     message: `发现新版本 v${info.version}（当前版本 v${app.getVersion()}）`,
     detail: detailParts.join("\n\n"),
-    buttons: [
-      isLinux ? "下载 DEB" : "下载 DMG",
-      "查看更新日志",
-      "忽略此版本",
-      "稍后提醒",
-    ],
+    buttons,
     defaultId: 0,
-    cancelId: 3,
+    cancelId: buttons.length - 1,
   });
 
-  if (response === 0) {
-    openSafeExternal(info.downloadUrl);
-  } else if (response === 1) {
+  if (hasDirectInstaller) {
+    if (response === 0) {
+      openSafeExternal(info.downloadUrl);
+    } else if (response === 1) {
+      openSafeExternal(info.releaseUrl);
+    } else if (response === 2) {
+      persistedConfig = {
+        ...persistedConfig,
+        ignoredUpdateVersion: info.version,
+      };
+      saveConfig(persistedConfig);
+      availableUpdate = null;
+      broadcastState();
+    }
+  } else if (response === 0) {
     openSafeExternal(info.releaseUrl);
-  } else if (response === 2) {
+  } else if (response === 1) {
     persistedConfig = {
       ...persistedConfig,
       ignoredUpdateVersion: info.version,
@@ -856,7 +1064,12 @@ async function runUpdateCheck(manual: boolean): Promise<void> {
       }
       availableUpdate = result.info;
       broadcastState();
-      await showUpdateDialog(result.info);
+      if (
+        manual ||
+        (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
+      ) {
+        await showUpdateDialog(result.info);
+      }
       return;
     }
 
@@ -910,12 +1123,12 @@ function refreshMenu(): void {
     reload: () => {
       currentLoadError = null;
       layoutYouTubeView();
-      getActiveView()?.webContents.reload();
+      getActiveWebContents()?.reload();
     },
     forceReload: () => {
       currentLoadError = null;
       layoutYouTubeView();
-      getActiveView()?.webContents.reloadIgnoringCache();
+      getActiveWebContents()?.reloadIgnoringCache();
     },
     goBack: () => navigateBack(),
     goForward: () => navigateForward(),
@@ -924,11 +1137,11 @@ function refreshMenu(): void {
       loadUrlInYouTubeView(YOUTUBE_HOME_URL);
     },
     copyCurrentUrl: () => {
-      const current = getActiveView()?.webContents.getURL();
+      const current = getActiveWebContents()?.getURL();
       if (current) clipboard.writeText(current);
     },
     openInBrowser: () => {
-      const current = getActiveView()?.webContents.getURL();
+      const current = getActiveWebContents()?.getURL();
       if (current) openSafeExternal(current);
     },
     zoomIn: () => applyZoomFactor(persistedConfig.zoomFactor + 0.1),
@@ -947,12 +1160,12 @@ function refreshMenu(): void {
       void togglePictureInPicture();
     },
     toggleDevTools: () => {
-      const active = getActiveView();
-      if (!active || active.webContents.isDestroyed()) return;
-      if (active.webContents.isDevToolsOpened()) {
-        active.webContents.closeDevTools();
+      const wc = getActiveWebContents();
+      if (!wc) return;
+      if (wc.isDevToolsOpened()) {
+        wc.closeDevTools();
       } else {
-        active.webContents.openDevTools({ mode: "detach" });
+        wc.openDevTools({ mode: "detach" });
       }
     },
     getAlwaysOnTop: () => mainWindow?.isAlwaysOnTop() ?? false,
@@ -962,17 +1175,24 @@ function refreshMenu(): void {
 }
 
 async function createMainWindow(): Promise<void> {
-  persistedConfig = loadConfig();
-  const bounds = getSafeWindowBounds(persistedConfig.windowBounds);
-  const partition = getYouTubePartition();
+  if (mainWindow && !mainWindow.isDestroyed()) return;
+  if (createMainWindowPromise) return createMainWindowPromise;
 
-  sessionController = configureYouTubeSession((signedIn) => {
-    isSignedInState = signedIn;
-    broadcastState();
-  });
-  isSignedInState = await checkIsSignedIn(sessionController.ytSession);
+  createMainWindowPromise = (async () => {
+    persistedConfig = loadConfig();
+    const bounds = getSafeWindowBounds(persistedConfig.windowBounds);
+    const partition = getYouTubePartition();
 
-  mainWindow = new BrowserWindow({
+    if (!sessionController) {
+      sessionController = configureYouTubeSession((signedIn) => {
+        isSignedInState = signedIn;
+        broadcastState();
+      });
+    }
+    isSignedInState = await checkIsSignedIn(sessionController.ytSession);
+    if (isQuitting) return;
+
+    mainWindow = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
     x: bounds.x,
@@ -1097,13 +1317,18 @@ async function createMainWindow(): Promise<void> {
   loadUrlInYouTubeView(initialUrl);
   broadcastState();
 
-  if (startupUpdateTimer) {
-    clearTimeout(startupUpdateTimer);
-  }
-  startupUpdateTimer = setTimeout(() => {
-    startupUpdateTimer = null;
-    void runUpdateCheck(false);
-  }, 5000);
+    if (startupUpdateTimer) {
+      clearTimeout(startupUpdateTimer);
+    }
+    startupUpdateTimer = setTimeout(() => {
+      startupUpdateTimer = null;
+      void runUpdateCheck(false);
+    }, 5000);
+  })().finally(() => {
+    createMainWindowPromise = null;
+  });
+
+  return createMainWindowPromise;
 }
 
 function registerIpcHandlers(): void {
@@ -1122,7 +1347,7 @@ function registerIpcHandlers(): void {
   ipcMain.on(IPC_CHANNELS.NAV_RELOAD, () => {
     currentLoadError = null;
     layoutYouTubeView();
-    getActiveView()?.webContents.reload();
+    getActiveWebContents()?.reload();
     focusYouTubeView();
   });
 
@@ -1141,13 +1366,13 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_COPY_URL, () => {
-    const current = getActiveView()?.webContents.getURL();
+    const current = getActiveWebContents()?.getURL();
     if (current) clipboard.writeText(current);
     focusYouTubeView();
   });
 
   ipcMain.on(IPC_CHANNELS.NAV_OPEN_EXTERNAL, () => {
-    const current = getActiveView()?.webContents.getURL();
+    const current = getActiveWebContents()?.getURL();
     if (current) openSafeExternal(current);
   });
 
@@ -1264,7 +1489,13 @@ if (!gotSingleInstanceLock) {
   app.on("second-instance", (_event, argv) => {
     const maybeUrl = argv.find((arg) => normalizeYouTubeDeepLink(arg) !== null);
     if (maybeUrl) {
-      loadUrlInYouTubeView(getTargetUrl(maybeUrl));
+      const target = getTargetUrl(maybeUrl);
+      if (getActiveWebContents()) {
+        clearStackedViewsToRoot();
+        loadUrlInYouTubeView(target);
+      } else {
+        pendingDeepLinkUrl = target;
+      }
     }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1278,10 +1509,15 @@ if (!gotSingleInstanceLock) {
     event.preventDefault();
     const target = normalizeYouTubeDeepLink(url);
     if (!target) return;
-    if (getActiveView()) {
+    if (getActiveWebContents()) {
+      clearStackedViewsToRoot();
       loadUrlInYouTubeView(target);
-      mainWindow?.show();
-      mainWindow?.focus();
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        setImmediate(focusYouTubeView);
+      }
     } else {
       pendingDeepLinkUrl = target;
     }
@@ -1349,6 +1585,9 @@ if (!gotSingleInstanceLock) {
         .flush()
         .finally(() => {
           controller.dispose();
+          if (sessionController === controller) {
+            sessionController = null;
+          }
           app.quit();
         });
     }

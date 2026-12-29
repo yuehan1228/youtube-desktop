@@ -1,11 +1,11 @@
-import { app, session, type Session } from "electron";
+import { app, BrowserWindow, dialog, session, type Session } from "electron";
 import log from "electron-log";
 import {
   applyAuthRequestHeaders,
   applyChromeRequestHeaders,
   cleanUserAgent,
   getFirefoxAuthUserAgent,
-  isAllowedInAppUrl,
+  isGoogleAccountsHost,
   isYouTubeHost,
   YOUTUBE_HOME_URL,
 } from "./domains";
@@ -19,7 +19,6 @@ const AUTH_COOKIE_NAMES = new Set([
 
 const ALLOWED_YOUTUBE_PERMISSIONS = new Set([
   "fullscreen",
-  "media",
   "notifications",
   "clipboard-sanitized-write",
 ]);
@@ -57,7 +56,7 @@ export interface YouTubeSessionController {
 /**
  * Configure persistent Electron session for YouTube + Google Account login:
  * - Clean Electron tokens from User-Agent and fallback UA
- * - Switch auth windows to macOS Firefox UA with stripped Sec-CH-UA* headers
+ * - Switch auth windows to platform-appropriate Firefox UA with stripped Sec-CH-UA* headers
  * - Keep standard YouTube views on a clean Chrome profile with matching Client Hints
  * - Debounced cookie store flushing for macOS restart persistence
  */
@@ -144,7 +143,7 @@ export function configureYouTubeSession(
   const isYouTubeOrigin = (rawUrl: string): boolean => {
     try {
       const parsed = new URL(rawUrl);
-      return isYouTubeHost(parsed.hostname) && isAllowedInAppUrl(rawUrl);
+      return parsed.protocol === "https:" && isYouTubeHost(parsed.hostname);
     } catch {
       return false;
     }
@@ -165,11 +164,50 @@ export function configureYouTubeSession(
   ytSession.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
       const origin = details?.requestingUrl || webContents.getURL();
-      if (
-        ALLOWED_YOUTUBE_PERMISSIONS.has(permission) &&
-        isYouTubeOrigin(origin)
-      ) {
+      if (!isYouTubeOrigin(origin)) {
+        callback(false);
+        return;
+      }
+      if (ALLOWED_YOUTUBE_PERMISSIONS.has(permission)) {
         callback(true);
+        return;
+      }
+      if (permission === "media") {
+        const mediaTypes =
+          details &&
+          "mediaTypes" in details &&
+          Array.isArray(details.mediaTypes)
+            ? details.mediaTypes
+            : [];
+        const hasAudio = mediaTypes.includes("audio");
+        const hasVideo = mediaTypes.includes("video");
+        const requestedLabel =
+          hasAudio && hasVideo
+            ? "麦克风和摄像头"
+            : hasAudio
+              ? "麦克风"
+              : hasVideo
+                ? "摄像头"
+                : "麦克风/摄像头";
+        const parent =
+          BrowserWindow.fromWebContents(webContents) ??
+          BrowserWindow.getFocusedWindow() ??
+          undefined;
+        const options: Electron.MessageBoxOptions = {
+          type: "question",
+          buttons: ["拒绝", "允许"],
+          defaultId: 0,
+          cancelId: 0,
+          title: "媒体设备权限请求",
+          message: `YouTube 请求访问您的${requestedLabel}，是否允许？`,
+          detail: origin,
+        };
+        const prompt = parent
+          ? dialog.showMessageBox(parent, options)
+          : dialog.showMessageBox(options);
+        prompt
+          .then(({ response }) => callback(response === 1))
+          .catch(() => callback(false));
         return;
       }
       callback(false);
@@ -196,8 +234,15 @@ export function configureYouTubeSession(
   const signOutAndClear = async (reloadTarget: (url: string) => void) => {
     try {
       await ytSession.clearStorageData({
-        storages: ["cookies", "localstorage", "indexdb", "serviceworkers"],
+        storages: [
+          "cookies",
+          "localstorage",
+          "indexdb",
+          "serviceworkers",
+          "cachestorage",
+        ],
       });
+      await ytSession.clearCache();
       await flush();
       lastAuthState = false;
       onAuthChanged(false);
@@ -209,21 +254,14 @@ export function configureYouTubeSession(
 
   const clearGoogleAuthCookies = async () => {
     try {
-      const cookies = await ytSession.cookies.get({ domain: "google.com" });
+      const cookies = await ytSession.cookies.get({});
       await Promise.allSettled(
         cookies
-          .filter((cookie) => {
-            const normalizedDomain = cookie.domain?.toLowerCase() ?? "";
-            return (
-              normalizedDomain === "accounts.google.com" ||
-              normalizedDomain === ".accounts.google.com"
-            );
-          })
+          .filter((cookie) => isGoogleAccountsHost(cookie.domain ?? ""))
           .map((cookie) => {
-            const host = (cookie.domain || "accounts.google.com").replace(
-              /^\./,
-              "",
-            );
+            const host = (cookie.domain || "accounts.google.com")
+              .trim()
+              .replace(/^\./, "");
             const cookiePath = cookie.path || "/";
             return ytSession.cookies.remove(
               `https://${host}${cookiePath}`,

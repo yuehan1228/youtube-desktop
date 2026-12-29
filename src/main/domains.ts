@@ -269,8 +269,8 @@ export function buildChromeClientHints(chromeVersion: string): {
 }
 
 /**
- * Strip Chromium Sec-CH-UA* Client Hints and force the Firefox macOS UA for
- * dedicated Google Account sign-in requests.
+ * Strip Chromium Sec-CH-UA* Client Hints and force the platform-appropriate
+ * Firefox UA for dedicated Google Account sign-in requests.
  */
 export function applyAuthRequestHeaders(
   headers: Record<string, string>,
@@ -301,7 +301,6 @@ export function applyChromeRequestHeaders(
     buildChromeClientHints(chromeVersion);
   const next: Record<string, string> = {};
   let hasSecChUa = false;
-  let hasFullVersionList = false;
 
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
@@ -315,7 +314,6 @@ export function applyChromeRequestHeaders(
     }
     if (lower === "sec-ch-ua-full-version-list") {
       next[key] = secChUaFullVersionList;
-      hasFullVersionList = true;
       continue;
     }
     next[key] = value;
@@ -325,15 +323,24 @@ export function applyChromeRequestHeaders(
   if (!hasSecChUa && Object.keys(headers).some((k) => k.toLowerCase().startsWith("sec-ch-ua"))) {
     next["Sec-CH-UA"] = secChUa;
   }
-  if (hasFullVersionList) {
-    // Already updated in-place above.
-  }
   return next;
 }
 
 export function isYouTubeHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   return YOUTUBE_HOSTS.has(normalized);
+}
+
+/**
+ * Match Google Accounts auth hosts across supported ccTLDs (with an optional
+ * single leading dot from cookie domains), excluding other auth subdomains.
+ */
+export function isGoogleAccountsHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\./, "");
+  return (
+    normalized.startsWith("accounts") &&
+    SUPPORTED_GOOGLE_TLDS.has(normalized.slice("accounts".length))
+  );
 }
 
 /**
@@ -408,19 +415,34 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
  * `https://` target, rejecting invalid protocols or non-YouTube hosts.
  */
 export function normalizeYouTubeDeepLink(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(trimmed);
+    let candidate: string | null = null;
     if (parsed.protocol === "youtubedesktop:") {
-      const target = rawUrl.slice("youtubedesktop://".length).replace(/^\/+/, "");
-      const candidate = `https://www.youtube.com/${target}`;
-      return isAllowedInAppUrl(candidate) ? candidate : null;
+      const target = trimmed
+        .replace(/^youtubedesktop:\/{0,2}/i, "")
+        .replace(/^\/+/, "");
+      candidate = `https://www.youtube.com/${target}`;
+    } else if (parsed.protocol === "https:" && isYouTubeHost(parsed.hostname)) {
+      candidate = parsed.toString();
     }
 
-    if (parsed.protocol === "https:" && isYouTubeHost(parsed.hostname)) {
-      return parsed.toString();
+    if (!candidate || !isAllowedInAppUrl(candidate)) {
+      return null;
     }
 
-    return null;
+    const normalized = new URL(candidate);
+    if (
+      normalized.protocol !== "https:" ||
+      !isYouTubeHost(normalized.hostname) ||
+      isGoogleAuthUrl(normalized.toString())
+    ) {
+      return null;
+    }
+
+    return normalized.toString();
   } catch {
     return null;
   }

@@ -69,7 +69,7 @@ describe("parseSemver and isNewerVersion", () => {
 });
 
 describe("selectMacDmgDownloadUrl", () => {
-  it("prefers matching arch DMG and rejects unsafe URLs", () => {
+  it("prefers matching arch DMG and rejects unsafe or non-GitHub URLs", () => {
     const assets = [
       {
         name: "YouTube-Desktop-1.0.2-x64.dmg",
@@ -95,6 +95,58 @@ describe("selectMacDmgDownloadUrl", () => {
     );
     assert.equal(
       selectMacDmgDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.2-arm64.dmg",
+            browser_download_url: "https://github.com/example/arm64.dmg",
+          },
+        ],
+        "x64",
+      ),
+      null,
+    );
+    assert.equal(
+      selectMacDmgDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.2-universal.dmg",
+            browser_download_url: "https://github.com/example/universal.dmg",
+          },
+        ],
+        "x64",
+      ),
+      "https://github.com/example/universal.dmg",
+    );
+    assert.equal(
+      selectMacDmgDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.2.dmg",
+            browser_download_url: "https://github.com/example/plain.dmg",
+          },
+        ],
+        "x64",
+      ),
+      "https://github.com/example/plain.dmg",
+    );
+    assert.equal(
+      selectMacDmgDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.2-arm64.dmg",
+            browser_download_url: "http://github.com/example/arm64.dmg",
+          },
+          {
+            name: "YouTube-Desktop-1.0.2-arm64.dmg",
+            browser_download_url: "https://evil.com/example/arm64.dmg",
+          },
+        ],
+        "arm64",
+      ),
+      null,
+    );
+    assert.equal(
+      selectMacDmgDownloadUrl(
         [{ name: "evil.dmg", browser_download_url: "file:///tmp/evil.dmg" }],
         "arm64",
       ),
@@ -104,7 +156,7 @@ describe("selectMacDmgDownloadUrl", () => {
 });
 
 describe("selectLinuxDebDownloadUrl", () => {
-  it("prefers matching arch DEB and rejects unsafe URLs", () => {
+  it("prefers matching arch DEB and rejects unsafe or non-GitHub URLs", () => {
     const assets = [
       {
         name: "YouTube-Desktop-1.0.3-amd64.deb",
@@ -127,6 +179,46 @@ describe("selectLinuxDebDownloadUrl", () => {
     assert.equal(
       selectLinuxDebDownloadUrl(assets, "arm64"),
       "https://github.com/example/arm64.deb",
+    );
+    assert.equal(
+      selectLinuxDebDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.3-amd64.deb",
+            browser_download_url: "https://github.com/example/amd64.deb",
+          },
+        ],
+        "arm64",
+      ),
+      null,
+    );
+    assert.equal(
+      selectLinuxDebDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.3.deb",
+            browser_download_url: "https://github.com/example/plain.deb",
+          },
+        ],
+        "arm64",
+      ),
+      "https://github.com/example/plain.deb",
+    );
+    assert.equal(
+      selectLinuxDebDownloadUrl(
+        [
+          {
+            name: "YouTube-Desktop-1.0.3-amd64.deb",
+            browser_download_url: "http://github.com/example/amd64.deb",
+          },
+          {
+            name: "YouTube-Desktop-1.0.3-amd64.deb",
+            browser_download_url: "https://evil.com/example/amd64.deb",
+          },
+        ],
+        "x64",
+      ),
+      null,
     );
     assert.equal(
       selectLinuxDebDownloadUrl(
@@ -227,7 +319,7 @@ describe("parseGitHubReleaseResponse", () => {
     );
   });
 
-  it("falls back to safe releases page URL if html_url is unsafe", () => {
+  it("falls back to safe releases page URL if html_url or assets are unsafe", () => {
     const res = parseGitHubReleaseResponse(
       {
         tag_name: "v1.1.0",
@@ -241,6 +333,47 @@ describe("parseGitHubReleaseResponse", () => {
     if (res.status === "update-available") {
       assert.equal(res.info.releaseUrl, GITHUB_RELEASES_PAGE_URL);
       assert.equal(res.info.downloadUrl, GITHUB_RELEASES_PAGE_URL);
+    }
+
+    const nonGitHub = parseGitHubReleaseResponse(
+      {
+        tag_name: "v1.1.0",
+        html_url: "https://evil.com/releases/v1.1.0",
+        assets: [
+          {
+            name: "YouTube-Desktop-1.1.0-arm64.dmg",
+            browser_download_url: "https://evil.com/app.dmg",
+          },
+        ],
+      },
+      "1.0.1",
+      "arm64",
+    );
+    assert.equal(nonGitHub.status, "update-available");
+    if (nonGitHub.status === "update-available") {
+      assert.equal(nonGitHub.info.releaseUrl, GITHUB_RELEASES_PAGE_URL);
+      assert.equal(nonGitHub.info.downloadUrl, GITHUB_RELEASES_PAGE_URL);
+    }
+
+    const insecureHttp = parseGitHubReleaseResponse(
+      {
+        tag_name: "v1.1.0",
+        html_url: "http://github.com/yuehan1228/youtube-desktop/releases/tag/v1.1.0",
+        assets: [
+          {
+            name: "YouTube-Desktop-1.1.0-arm64.dmg",
+            browser_download_url:
+              "http://github.com/yuehan1228/youtube-desktop/releases/download/v1.1.0/app.dmg",
+          },
+        ],
+      },
+      "1.0.1",
+      "arm64",
+    );
+    assert.equal(insecureHttp.status, "update-available");
+    if (insecureHttp.status === "update-available") {
+      assert.equal(insecureHttp.info.releaseUrl, GITHUB_RELEASES_PAGE_URL);
+      assert.equal(insecureHttp.info.downloadUrl, GITHUB_RELEASES_PAGE_URL);
     }
   });
 });

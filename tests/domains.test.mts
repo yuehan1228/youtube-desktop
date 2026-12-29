@@ -35,6 +35,7 @@ const {
   GOOGLE_ACCOUNT_CHOOSER_URL,
   GOOGLE_SIGNIN_URL,
   isAllowedInAppUrl,
+  isGoogleAccountsHost,
   isGoogleAuthHost,
   isGoogleAuthUrl,
   isSafeExternalUrl,
@@ -156,6 +157,18 @@ describe("YouTube & Google Auth domain validation", () => {
     assert.equal(isGoogleAuthHost("example.com"), false);
   });
 
+  it("matches only Google accounts ccTLD hosts for cookie cleanup", () => {
+    assert.equal(isGoogleAccountsHost("accounts.google.com"), true);
+    assert.equal(isGoogleAccountsHost(".accounts.google.com"), true);
+    assert.equal(isGoogleAccountsHost("accounts.google.com.hk"), true);
+    assert.equal(isGoogleAccountsHost(".accounts.google.co.jp"), true);
+    assert.equal(isGoogleAccountsHost("myaccount.google.com"), false);
+    assert.equal(isGoogleAccountsHost("consent.google.com"), false);
+    assert.equal(isGoogleAccountsHost("accounts.youtube.com"), false);
+    assert.equal(isGoogleAccountsHost("accounts.google.com.evil.com"), false);
+    assert.equal(isGoogleAccountsHost("..accounts.google.com"), false);
+  });
+
   it("validates in-app URLs and auth URLs accurately", () => {
     assert.equal(isAllowedInAppUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true);
     assert.equal(isAllowedInAppUrl(GOOGLE_SIGNIN_URL), true);
@@ -190,12 +203,26 @@ describe("normalizeYouTubeDeepLink", () => {
       "https://www.youtube.com/watch?v=abc123",
     );
     assert.equal(
+      normalizeYouTubeDeepLink("youtubedesktop:watch?v=abc123"),
+      "https://www.youtube.com/watch?v=abc123",
+    );
+    assert.equal(
+      normalizeYouTubeDeepLink("  YOUTUBEDESKTOP://watch?v=abc123  "),
+      "https://www.youtube.com/watch?v=abc123",
+    );
+    assert.equal(
       normalizeYouTubeDeepLink("https://www.youtube.com/watch?v=abc123"),
       "https://www.youtube.com/watch?v=abc123",
     );
     assert.equal(
       normalizeYouTubeDeepLink("https://youtu.be/abc123"),
       "https://youtu.be/abc123",
+    );
+    assert.equal(normalizeYouTubeDeepLink("youtubedesktop://logout"), null);
+    assert.equal(normalizeYouTubeDeepLink("youtubedesktop://signin"), null);
+    assert.equal(
+      normalizeYouTubeDeepLink("https://www.youtube.com/logout"),
+      null,
     );
     assert.equal(normalizeYouTubeDeepLink("https://example.com/watch"), null);
   });

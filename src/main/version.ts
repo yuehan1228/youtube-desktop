@@ -1,11 +1,54 @@
 import type { UpdateInfo } from "~shared/types";
-import { isSafeExternalUrl } from "./domains";
 
 export const GITHUB_LATEST_RELEASE_API =
   "https://api.github.com/repos/yuehan1228/youtube-desktop/releases/latest";
 
 export const GITHUB_RELEASES_PAGE_URL =
   "https://github.com/yuehan1228/youtube-desktop/releases";
+
+const ALLOWED_GITHUB_UPDATE_HOSTS = new Set([
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
+
+const KNOWN_MAC_ARCH_TOKENS = [
+  "arm64",
+  "aarch64",
+  "x64",
+  "x86_64",
+  "amd64",
+  "intel",
+];
+
+const KNOWN_LINUX_ARCH_TOKENS = [
+  "amd64",
+  "x64",
+  "x86_64",
+  "arm64",
+  "aarch64",
+  "armhf",
+  "i386",
+];
+
+function isSafeGitHubUpdateUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "https:" &&
+      ALLOWED_GITHUB_UPDATE_HOSTS.has(parsed.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getMacArchCandidates(arch: string): string[] {
+  const normalized = arch.trim().toLowerCase();
+  if (normalized === "arm64") return ["arm64", "aarch64"];
+  if (normalized === "x64") return ["x64", "x86_64", "amd64", "intel"];
+  return normalized ? [normalized] : [];
+}
 
 export interface GitHubReleaseAsset {
   name?: string;
@@ -53,7 +96,7 @@ export function isNewerVersion(latest: string, current: string): boolean {
 
 /**
  * Select the most suitable macOS .dmg asset URL matching the current CPU arch,
- * falling back to the first valid .dmg asset.
+ * falling back only to universal or arch-agnostic .dmg assets.
  */
 export function selectMacDmgDownloadUrl(
   assets: GitHubReleaseAsset[],
@@ -62,17 +105,26 @@ export function selectMacDmgDownloadUrl(
   const validDmgs = assets.filter((asset) => {
     const name = asset.name?.toLowerCase() ?? "";
     const url = asset.browser_download_url ?? "";
-    return name.endsWith(".dmg") && isSafeExternalUrl(url);
+    return name.endsWith(".dmg") && isSafeGitHubUpdateUrl(url);
   });
   if (validDmgs.length === 0) return null;
 
-  const normalizedArch = arch.trim().toLowerCase();
-  const preferred = normalizedArch
-    ? validDmgs.find((asset) =>
-        (asset.name?.toLowerCase() ?? "").includes(normalizedArch),
-      )
-    : undefined;
-  return (preferred ?? validDmgs[0]).browser_download_url ?? null;
+  const archCandidates = getMacArchCandidates(arch);
+  const preferred =
+    archCandidates.length > 0
+      ? validDmgs.find((asset) => {
+          const name = asset.name?.toLowerCase() ?? "";
+          return archCandidates.some((token) => name.includes(token));
+        })
+      : undefined;
+  const universal = validDmgs.find((asset) =>
+    (asset.name?.toLowerCase() ?? "").includes("universal"),
+  );
+  const archAgnostic = validDmgs.find((asset) => {
+    const name = asset.name?.toLowerCase() ?? "";
+    return !KNOWN_MAC_ARCH_TOKENS.some((token) => name.includes(token));
+  });
+  return (preferred ?? universal ?? archAgnostic)?.browser_download_url ?? null;
 }
 
 function getLinuxArchCandidates(arch: string): string[] {
@@ -84,7 +136,7 @@ function getLinuxArchCandidates(arch: string): string[] {
 
 /**
  * Select the most suitable Linux .deb asset URL matching the current CPU arch,
- * falling back to the first valid .deb asset.
+ * falling back only to arch-agnostic .deb assets.
  */
 export function selectLinuxDebDownloadUrl(
   assets: GitHubReleaseAsset[],
@@ -93,7 +145,7 @@ export function selectLinuxDebDownloadUrl(
   const validDebs = assets.filter((asset) => {
     const name = asset.name?.toLowerCase() ?? "";
     const url = asset.browser_download_url ?? "";
-    return name.endsWith(".deb") && isSafeExternalUrl(url);
+    return name.endsWith(".deb") && isSafeGitHubUpdateUrl(url);
   });
   if (validDebs.length === 0) return null;
 
@@ -105,7 +157,11 @@ export function selectLinuxDebDownloadUrl(
           return archCandidates.some((token) => name.includes(token));
         })
       : undefined;
-  return (preferred ?? validDebs[0]).browser_download_url ?? null;
+  const archAgnostic = validDebs.find((asset) => {
+    const name = asset.name?.toLowerCase() ?? "";
+    return !KNOWN_LINUX_ARCH_TOKENS.some((token) => name.includes(token));
+  });
+  return (preferred ?? archAgnostic)?.browser_download_url ?? null;
 }
 
 function cleanReleaseNotes(rawBody: unknown): string {
@@ -143,7 +199,7 @@ export function parseGitHubReleaseResponse(
 
   const normalizedVersion = `${parsedLatest[0]}.${parsedLatest[1]}.${parsedLatest[2]}`;
   const htmlUrl = typeof record.html_url === "string" ? record.html_url : "";
-  const releaseUrl = isSafeExternalUrl(htmlUrl)
+  const releaseUrl = isSafeGitHubUpdateUrl(htmlUrl)
     ? htmlUrl
     : GITHUB_RELEASES_PAGE_URL;
 
