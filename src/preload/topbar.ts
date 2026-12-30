@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import { IPC_CHANNELS, type AppTopbarState } from "~shared/types";
 
 export interface YTDesktopBridge {
+  platform: NodeJS.Platform;
   back: () => void;
   forward: () => void;
   reload: () => void;
@@ -17,6 +18,7 @@ export interface YTDesktopBridge {
 }
 
 const api: YTDesktopBridge = {
+  platform: process.platform,
   back: () => ipcRenderer.send(IPC_CHANNELS.NAV_BACK),
   forward: () => ipcRenderer.send(IPC_CHANNELS.NAV_FORWARD),
   reload: () => ipcRenderer.send(IPC_CHANNELS.NAV_RELOAD),

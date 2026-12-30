@@ -26,6 +26,7 @@ import {
   GOOGLE_ACCOUNT_CHOOSER_URL,
   GOOGLE_SIGNIN_URL,
   isAllowedInAppUrl,
+  isGoogleAccountManagementHost,
   isGoogleAuthHost,
   isGoogleAuthUrl,
   isSafeExternalUrl,
@@ -322,7 +323,11 @@ function attachNavigationPolicy(
         const parsed = new URL(url);
         if (isGoogleAuthHost(parsed.hostname)) {
           event.preventDefault();
-          void openGoogleSignInWindow(url);
+          if (isGoogleAccountManagementHost(parsed.hostname)) {
+            openSafeExternal(url);
+          } else {
+            void openGoogleSignInWindow(url);
+          }
         }
       } catch {
         // Ignore invalid URLs.
@@ -342,7 +347,11 @@ function attachNavigationPolicy(
         const parsed = new URL(url);
         if (isGoogleAuthHost(parsed.hostname)) {
           event.preventDefault();
-          void openGoogleSignInWindow(url);
+          if (isGoogleAccountManagementHost(parsed.hostname)) {
+            openSafeExternal(url);
+          } else {
+            void openGoogleSignInWindow(url);
+          }
         }
       } catch {
         // Ignore invalid URLs.
@@ -450,8 +459,16 @@ function attachNavigationPolicy(
 }
 
 function attachAuthPopupRules(wc: WebContents, partition: string): void {
+  const isHttpsUrl = (rawUrl: string): boolean => {
+    try {
+      return new URL(rawUrl).protocol === "https:";
+    } catch {
+      return false;
+    }
+  };
+
   wc.on("will-navigate", (event, url) => {
-    if (!isAllowedInAppUrl(url)) {
+    if (!isHttpsUrl(url)) {
       event.preventDefault();
       openSafeExternal(url);
     }
@@ -459,7 +476,7 @@ function attachAuthPopupRules(wc: WebContents, partition: string): void {
 
   wc.on("will-redirect", (event, url) => {
     if (!event.isMainFrame) return;
-    if (!isAllowedInAppUrl(url)) {
+    if (!isHttpsUrl(url)) {
       event.preventDefault();
       openSafeExternal(url);
     }
@@ -1064,10 +1081,7 @@ async function runUpdateCheck(manual: boolean): Promise<void> {
       }
       availableUpdate = result.info;
       broadcastState();
-      if (
-        manual ||
-        (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
-      ) {
+      if (manual) {
         await showUpdateDialog(result.info);
       }
       return;
@@ -1304,6 +1318,7 @@ async function createMainWindow(): Promise<void> {
   } catch (err) {
     log.error("Failed to load topbar UI", topbarUrl, err);
   }
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
 
   const initialUrl =
     pendingDeepLinkUrl ??
@@ -1331,33 +1346,64 @@ async function createMainWindow(): Promise<void> {
   return createMainWindowPromise;
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.STATE_GET, () => buildState());
+function isFromMainWindow(sender: WebContents): boolean {
+  return Boolean(
+    mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents,
+  );
+}
 
-  ipcMain.on(IPC_CHANNELS.NAV_BACK, () => {
+function isFromActiveYouTubeView(sender: WebContents): boolean {
+  const active = getActiveWebContents();
+  return Boolean(active && sender === active);
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle(IPC_CHANNELS.STATE_GET, (event) => {
+    if (!isFromMainWindow(event.sender)) {
+      throw new Error("Unauthorized IPC sender");
+    }
+    return buildState();
+  });
+
+  ipcMain.on(IPC_CHANNELS.NAV_BACK, (event) => {
+    if (
+      !isFromMainWindow(event.sender) &&
+      !isFromActiveYouTubeView(event.sender)
+    ) {
+      return;
+    }
     navigateBack();
     focusYouTubeView();
   });
 
-  ipcMain.on(IPC_CHANNELS.NAV_FORWARD, () => {
+  ipcMain.on(IPC_CHANNELS.NAV_FORWARD, (event) => {
+    if (
+      !isFromMainWindow(event.sender) &&
+      !isFromActiveYouTubeView(event.sender)
+    ) {
+      return;
+    }
     navigateForward();
     focusYouTubeView();
   });
 
-  ipcMain.on(IPC_CHANNELS.NAV_RELOAD, () => {
+  ipcMain.on(IPC_CHANNELS.NAV_RELOAD, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     currentLoadError = null;
     layoutYouTubeView();
     getActiveWebContents()?.reload();
     focusYouTubeView();
   });
 
-  ipcMain.on(IPC_CHANNELS.NAV_HOME, () => {
+  ipcMain.on(IPC_CHANNELS.NAV_HOME, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     clearStackedViewsToRoot();
     loadUrlInYouTubeView(YOUTUBE_HOME_URL);
     focusYouTubeView();
   });
 
-  ipcMain.on(IPC_CHANNELS.NAV_SIGN_IN, () => {
+  ipcMain.on(IPC_CHANNELS.NAV_SIGN_IN, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     if (isSignedInState) {
       showSignedInAccountMenu();
       return;
@@ -1365,18 +1411,21 @@ function registerIpcHandlers(): void {
     void openGoogleSignInWindow(GOOGLE_SIGNIN_URL);
   });
 
-  ipcMain.on(IPC_CHANNELS.NAV_COPY_URL, () => {
+  ipcMain.on(IPC_CHANNELS.NAV_COPY_URL, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     const current = getActiveWebContents()?.getURL();
     if (current) clipboard.writeText(current);
     focusYouTubeView();
   });
 
-  ipcMain.on(IPC_CHANNELS.NAV_OPEN_EXTERNAL, () => {
+  ipcMain.on(IPC_CHANNELS.NAV_OPEN_EXTERNAL, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     const current = getActiveWebContents()?.getURL();
     if (current) openSafeExternal(current);
   });
 
-  ipcMain.on(IPC_CHANNELS.WINDOW_TOGGLE_ALWAYS_ON_TOP, () => {
+  ipcMain.on(IPC_CHANNELS.WINDOW_TOGGLE_ALWAYS_ON_TOP, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     if (!mainWindow) return;
     const next = !mainWindow.isAlwaysOnTop();
     mainWindow.setAlwaysOnTop(next);
@@ -1387,19 +1436,22 @@ function registerIpcHandlers(): void {
     focusYouTubeView();
   });
 
-  ipcMain.on(IPC_CHANNELS.PLAYER_TOGGLE_PIP, () => {
+  ipcMain.on(IPC_CHANNELS.PLAYER_TOGGLE_PIP, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     void togglePictureInPicture().finally(() => {
       focusYouTubeView();
     });
   });
 
-  ipcMain.on(IPC_CHANNELS.UPDATE_OPEN_DIALOG, () => {
+  ipcMain.on(IPC_CHANNELS.UPDATE_OPEN_DIALOG, (event) => {
+    if (!isFromMainWindow(event.sender)) return;
     if (availableUpdate) {
       void showUpdateDialog(availableUpdate);
     }
   });
 
-  ipcMain.on(IPC_CHANNELS.VIDEO_OPEN_LAYER, (_event, rawUrl) => {
+  ipcMain.on(IPC_CHANNELS.VIDEO_OPEN_LAYER, (event, rawUrl) => {
+    if (!isFromActiveYouTubeView(event.sender)) return;
     if (typeof rawUrl === "string") {
       openVideoLayer(rawUrl);
     }
@@ -1525,13 +1577,13 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     app.setAsDefaultProtocolClient("youtubedesktop");
+    app.setAboutPanelOptions({
+      applicationName: "YouTube Desktop",
+      applicationVersion: app.getVersion(),
+      website: "https://github.com/yuehan1228/youtube-desktop",
+      ...(process.platform === "linux" ? { iconPath: getAppIconPath() } : {}),
+    });
     if (process.platform === "linux") {
-      app.setAboutPanelOptions({
-        applicationName: "YouTube Desktop",
-        applicationVersion: app.getVersion(),
-        website: "https://github.com/yuehan1228/youtube-desktop",
-        iconPath: getAppIconPath(),
-      });
       if (!pendingDeepLinkUrl) {
         const initialArg = process.argv
           .slice(1)
@@ -1581,15 +1633,23 @@ if (!gotSingleInstanceLock) {
       event.preventDefault();
       didFlushBeforeQuit = true;
       const controller = sessionController;
-      controller
-        .flush()
-        .finally(() => {
-          controller.dispose();
-          if (sessionController === controller) {
-            sessionController = null;
-          }
-          app.quit();
-        });
+      let flushTimeout: NodeJS.Timeout | null = null;
+      Promise.race([
+        controller.flush(),
+        new Promise<void>((resolve) => {
+          flushTimeout = setTimeout(resolve, 3000);
+        }),
+      ]).finally(() => {
+        if (flushTimeout) {
+          clearTimeout(flushTimeout);
+          flushTimeout = null;
+        }
+        controller.dispose();
+        if (sessionController === controller) {
+          sessionController = null;
+        }
+        app.quit();
+      });
     }
   });
 }

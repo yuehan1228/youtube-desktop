@@ -21,7 +21,7 @@ An unofficial YouTube Desktop client for macOS and Ubuntu/Linux built with Elect
 
 ### macOS
 
-Download `YouTube-Desktop-1.0.4-arm64.dmg` from the [Releases page](https://github.com/yuehan1228/youtube-desktop/releases):
+Download `YouTube-Desktop-1.0.5-arm64.dmg` from the [Releases page](https://github.com/yuehan1228/youtube-desktop/releases):
 
 1. Open the `.dmg` disk image and drag `YouTube Desktop.app` into `Applications`.
 2. Because this open-source build is not notarized with a paid Apple Developer ID certificate, if macOS reports that the app is damaged or cannot be verified on first launch, run:
@@ -31,10 +31,10 @@ Download `YouTube-Desktop-1.0.4-arm64.dmg` from the [Releases page](https://gith
 
 ### Ubuntu / Debian (.deb)
 
-Download or build `YouTube-Desktop-1.0.4-amd64.deb`, then install with:
+Download or build `YouTube-Desktop-1.0.5-amd64.deb`, then install with:
 
 ```bash
-sudo apt install ./out/YouTube-Desktop-1.0.4-amd64.deb
+sudo apt install ./out/YouTube-Desktop-1.0.5-amd64.deb
 ```
 
 ## Development & Build

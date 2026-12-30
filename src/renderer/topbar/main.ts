@@ -86,7 +86,7 @@ function renderState(state: AppTopbarState): void {
 }
 
 for (const button of document.querySelectorAll<HTMLButtonElement>(
-  "#topbar button",
+  "#topbar button, #error-overlay button",
 )) {
   button.addEventListener("mousedown", (event) => {
     event.preventDefault();
@@ -121,6 +121,12 @@ btnCopy.addEventListener("click", () => {
     copyFeedbackTimer = null;
   }, 900);
 });
+
+document.body.classList.toggle(
+  "platform-darwin",
+  window.ytDesktop.platform === "darwin",
+);
+applyPlatformTooltips(window.ytDesktop.platform);
 
 window.ytDesktop.onStateUpdate(renderState);
 window.ytDesktop.getState().then(renderState).catch(() => {});

@@ -12,6 +12,12 @@ const config = {
     icon: "assets/icon",
     extraResource: ["assets/icon.png"],
     asar: true,
+    extendInfo: {
+      NSMicrophoneUsageDescription:
+        "YouTube Desktop 需要访问麦克风以支持 YouTube 语音搜索或直播音频功能。",
+      NSCameraUsageDescription:
+        "YouTube Desktop 需要访问摄像头以支持 YouTube 直播或视频录制功能。",
+    },
     protocols: [
       {
         name: "YouTube Desktop",

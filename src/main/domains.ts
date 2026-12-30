@@ -344,6 +344,18 @@ export function isGoogleAccountsHost(hostname: string): boolean {
 }
 
 /**
+ * Match Google Account management hosts (`myaccount.*`) across supported
+ * ccTLDs so they can open in the system browser instead of the compact sign-in window.
+ */
+export function isGoogleAccountManagementHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\./, "");
+  return (
+    normalized.startsWith("myaccount") &&
+    SUPPORTED_GOOGLE_TLDS.has(normalized.slice("myaccount".length))
+  );
+}
+
+/**
  * Validate Google auth/account/consent hosts with strict prefix + ccTLD checks
  * so spoofed hostnames like `accounts.google.com.evil.com` are rejected.
  */
